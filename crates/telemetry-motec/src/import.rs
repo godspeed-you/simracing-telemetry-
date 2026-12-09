@@ -299,6 +299,12 @@ pub fn import_ld(
     if synthetic {
         notes.push("source is marked as SYNTHETIC test data".into());
     }
+    if data.iter().all(|c: &ChannelData| c.is_empty()) {
+        notes.push(
+            "recording contains no samples (header-only export); nothing to analyse or replay"
+                .into(),
+        );
+    }
 
     let meta = SessionMeta {
         schema_version: SCHEMA_VERSION,

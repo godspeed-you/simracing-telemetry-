@@ -374,3 +374,19 @@ fn mutation_sweep_never_panics() {
         let _ = import_ld(inp("t.ld", &ld[..n]), None, &opts);
     }
 }
+
+/// Header-only exports (seen in the owner's archive) import as empty
+/// sessions with an explicit note instead of failing or inventing data.
+#[test]
+fn header_only_recording_is_reported_empty() {
+    let chans = vec![
+        WriterChannel::from_raw("E Speed", "m/s", 60, &RawValues::F32(vec![])),
+        WriterChannel::from_raw("E Gear", "no", 20, &RawValues::F32(vec![])),
+    ];
+    let ld = write_ld(&WriterHeader::synthetic("Empty Car", "Empty Venue"), &chans);
+    let s = import_ld(inp("empty.ld", &ld), None, &ImportOptions::default()).unwrap();
+    assert_eq!(s.total_samples(), 0);
+    assert_eq!(s.meta.duration_ns, 0);
+    assert_eq!(s.channels.len(), 2);
+    assert!(s.meta.notes.iter().any(|n| n.contains("no samples")));
+}
