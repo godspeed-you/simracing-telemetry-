@@ -224,7 +224,9 @@ mod tests {
 
     #[test]
     fn unknown_or_ambiguous_units_are_not_guessed() {
-        for u in ["", "g", "KM/H", "kmh", "deg C", "unknown", "Volts", "..", "no", "w", "kj"] {
+        for u in [
+            "", "g", "KM/H", "kmh", "deg C", "unknown", "Volts", "..", "no", "w", "kj",
+        ] {
             assert!(resolve_source_unit(u).is_none(), "{u:?} must stay unknown");
         }
     }
