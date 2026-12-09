@@ -1,0 +1,30 @@
+# cargo-deny configuration (cargo-deny 0.20). Run: cargo deny check
+[graph]
+all-features = true
+
+[advisories]
+# Fail on any RustSec advisory (vulnerability, unmaintained, unsound, yanked).
+ignore = []
+
+[licenses]
+# Permissive licenses only; the project is Apache-2.0. Copyleft licenses are
+# rejected so they cannot enter through a transitive update.
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
