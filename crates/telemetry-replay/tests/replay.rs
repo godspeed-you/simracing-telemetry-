@@ -364,7 +364,7 @@ fn cancellation_is_prompt_with_real_clock() {
     let mut h = spawn(small(), cfg(Speed::Factor(0.1)), RealClock::new()).unwrap();
     assert!(matches!(h.recv(), Some(SourceEvent::Header(_))));
     let t = Instant::now();
-    h.controller().send(Control::Cancel).unwrap();
+    h.controller().try_send(Control::Cancel).unwrap();
     loop {
         match h.recv() {
             Some(SourceEvent::Ended { reason }) => {
@@ -382,7 +382,7 @@ fn cancellation_is_prompt_with_real_clock() {
 fn paused_replay_does_not_busy_wait() {
     let mut h = spawn(small(), cfg(Speed::Factor(1.0)), RealClock::new()).unwrap();
     let stats = h.stats();
-    h.controller().send(Control::Pause).unwrap();
+    h.controller().try_send(Control::Pause).unwrap();
     // Drain until Paused is observed.
     loop {
         if let Some(SourceEvent::Paused { .. }) = h.recv() {

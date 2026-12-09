@@ -4,11 +4,33 @@
 //!   order, so equal timestamps are ordered deterministically.
 //! * Pacing uses a [`clock::Clock`]: real time for interactive use, a
 //!   virtual clock for tests. Speeds 0.01x..1000x or unpaced.
-//! * Pause/resume/seek/speed/cancel arrive on a control channel or as
+//! * Pause/resume/seek/speed arrive through a [`ReplayController`] or as
 //!   scripted controls at fixed clock times (deterministic tests).
 //! * While paused the engine blocks on the control channel (no busy wait).
 //! * Output goes through a bounded queue; a slow consumer applies
 //!   backpressure to the replay (it never grows memory).
+//!
+//! # Control semantics (bounded)
+//!
+//! * The control queue holds at most [`ReplayConfig::control_capacity`]
+//!   messages. [`ReplayController::try_send`] returns
+//!   [`ControlError::Full`] when it is full: explicit backpressure, nothing
+//!   is coalesced or dropped silently. Callers may retry
+//!   ([`ReplayController::send_timeout`]) or coalesce themselves (e.g. keep
+//!   only their latest seek).
+//! * Accepted controls are applied in FIFO order between output events.
+//!   While the engine is blocked on a full output queue it does not take
+//!   further controls, so the engine's own pending list is bounded by the
+//!   capacity as well.
+//! * **Cancel bypasses the queue**: [`ReplayController::cancel`] sets a flag
+//!   and wakes the engine; it never blocks and never fails, even when the
+//!   control and output queues are saturated. It takes priority: controls
+//!   still queued are discarded. The stream then ends with
+//!   `Ended { Cancelled }`.
+//! * [`ReplayHandle::shutdown`] and `Drop` cancel and then drain the output
+//!   until the engine thread has exited, so they cannot deadlock.
+//! * Determinism: with a virtual clock the event sequence depends only on
+//!   the configuration and the order of accepted controls.
 //! * Fault injection: synthetic gaps per channel and disconnects, which emit
 //!   explicit `Gap`/`Disconnected` events and a fresh `Header` on reconnect.
 //!
@@ -21,11 +43,11 @@ mod trace;
 pub use trace::TraceHasher;
 
 use clock::{Clock, WaitResult};
-use crossbeam_channel::{Receiver, Select, Sender, bounded, unbounded};
+use crossbeam_channel::{Receiver, Select, Sender, TrySendError, bounded};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use telemetry_core::session::Session;
@@ -111,6 +133,8 @@ pub struct ReplayConfig {
     pub queue_capacity: usize,
     /// Minimum wait between paced batches (bounds wakeup rate).
     pub min_wait: Duration,
+    /// Capacity of the control queue (messages); see module docs.
+    pub control_capacity: usize,
 }
 
 impl Default for ReplayConfig {
@@ -126,6 +150,7 @@ impl Default for ReplayConfig {
             batch_max: 4096,
             queue_capacity: 64,
             min_wait: Duration::from_millis(1),
+            control_capacity: 32,
         }
     }
 }
@@ -135,6 +160,7 @@ pub enum ConfigError {
     InvalidSpeed,
     InvalidBatch,
     InvalidQueue,
+    InvalidControlQueue,
     InvalidRange,
     UnknownChannel(u32),
     NoChannels,
@@ -148,6 +174,9 @@ impl std::fmt::Display for ConfigError {
             ConfigError::InvalidSpeed => f.write_str("speed must be within 0.01..=1000 or unpaced"),
             ConfigError::InvalidBatch => f.write_str("batch size must be >= 1"),
             ConfigError::InvalidQueue => f.write_str("queue capacity must be >= 1"),
+            ConfigError::InvalidControlQueue => {
+                f.write_str("control queue capacity must be within 1..=65536")
+            }
             ConfigError::InvalidRange => f.write_str("range start must be <= end"),
             ConfigError::UnknownChannel(c) => {
                 write!(f, "channel {c} does not exist or has no samples")
@@ -174,11 +203,106 @@ pub struct ReplayStats {
     /// Maximum lateness of a paced sample vs. its due clock time (ns).
     pub max_lag_ns: AtomicU64,
     pub clock_ns_at_end: AtomicU64,
+    /// Control messages applied by the engine.
+    pub controls_applied: AtomicU64,
+    /// `try_send`/`send_timeout` calls rejected because the queue was full.
+    pub controls_rejected_full: AtomicU64,
+    /// Peak length of the engine's internal pending-control list.
+    pub pending_controls_peak: AtomicU64,
 }
 
 impl ReplayStats {
     fn bump(c: &AtomicU64, n: u64) {
         c.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
+/// Why a control message was not accepted. The message is returned.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ControlError {
+    /// The control queue is full (backpressure); retry later or coalesce.
+    Full(Control),
+    /// The replay has ended.
+    Closed(Control),
+}
+
+impl std::fmt::Display for ControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ControlError::Full(c) => write!(f, "control queue full, {c:?} not accepted"),
+            ControlError::Closed(c) => write!(f, "replay ended, {c:?} not accepted"),
+        }
+    }
+}
+
+impl std::error::Error for ControlError {}
+
+/// Sends controls to a running replay (cloneable). See module docs for the
+/// bounded semantics.
+#[derive(Clone, Debug)]
+pub struct ReplayController {
+    tx: Sender<Control>,
+    wake: Sender<()>,
+    cancel: Arc<AtomicBool>,
+    stats: Arc<ReplayStats>,
+    capacity: usize,
+}
+
+impl ReplayController {
+    /// Non-blocking. `Control::Cancel` is routed to [`Self::cancel`] and
+    /// always succeeds.
+    pub fn try_send(&self, c: Control) -> Result<(), ControlError> {
+        if c == Control::Cancel {
+            self.cancel();
+            return Ok(());
+        }
+        match self.tx.try_send(c) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(c)) => {
+                ReplayStats::bump(&self.stats.controls_rejected_full, 1);
+                Err(ControlError::Full(c))
+            }
+            Err(TrySendError::Disconnected(c)) => Err(ControlError::Closed(c)),
+        }
+    }
+
+    /// Waits up to `timeout` for queue space. Do not call this from the
+    /// thread that consumes the replay output while it is not consuming
+    /// (the engine may be waiting for that consumer); prefer `try_send`.
+    pub fn send_timeout(&self, c: Control, timeout: Duration) -> Result<(), ControlError> {
+        if c == Control::Cancel {
+            self.cancel();
+            return Ok(());
+        }
+        match self.tx.send_timeout(c, timeout) {
+            Ok(()) => Ok(()),
+            Err(crossbeam_channel::SendTimeoutError::Timeout(c)) => {
+                ReplayStats::bump(&self.stats.controls_rejected_full, 1);
+                Err(ControlError::Full(c))
+            }
+            Err(crossbeam_channel::SendTimeoutError::Disconnected(c)) => {
+                Err(ControlError::Closed(c))
+            }
+        }
+    }
+
+    /// Cancel the replay. Never blocks, never fails, idempotent.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        // Wake an engine blocked on a full output queue ...
+        let _ = self.wake.try_send(());
+        // ... or waiting on the control queue (if it is full, the engine is
+        // not blocked on it anyway).
+        let _ = self.tx.try_send(Control::Cancel);
+    }
+
+    /// Messages currently queued (not yet taken by the engine).
+    pub fn queued(&self) -> usize {
+        self.tx.len()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 }
 
@@ -257,6 +381,8 @@ struct Engine<'a, C: Clock> {
     clock: C,
     out: Sender<SourceEvent>,
     ctrl: Receiver<Control>,
+    wake: Receiver<()>,
+    cancel_flag: Arc<AtomicBool>,
     stats: Arc<ReplayStats>,
     timeline: Timeline<'a>,
     pseudo: Vec<Pseudo>,
@@ -284,14 +410,24 @@ enum Flow {
 }
 
 impl<C: Clock> Engine<'_, C> {
-    /// Blocking send on the bounded output queue. While blocked, control
-    /// messages are still received: `Cancel` aborts immediately, others are
-    /// queued and applied after the send completes (preserving order).
+    fn cancel_requested(&mut self) -> bool {
+        if self.cancel_flag.load(Ordering::SeqCst) {
+            self.cancelled = true;
+        }
+        self.cancelled
+    }
+
+    /// Blocking send on the bounded output queue. While blocked, only a
+    /// cancel request can interrupt it (other controls stay in their bounded
+    /// queue and are applied afterwards, in order).
     fn send(&mut self, ev: SourceEvent) -> Flow {
         loop {
+            if self.cancel_requested() {
+                return Flow::Stop;
+            }
             let mut sel = Select::new();
             let oi = sel.send(&self.out);
-            let _ci = sel.recv(&self.ctrl);
+            let _wi = sel.recv(&self.wake);
             let op = sel.select();
             if op.index() == oi {
                 return match op.send(&self.out, ev) {
@@ -302,13 +438,23 @@ impl<C: Clock> Engine<'_, C> {
                     Err(_) => Flow::Stop, // consumer gone
                 };
             }
-            match op.recv(&self.ctrl) {
-                Ok(Control::Cancel) | Err(_) => {
-                    self.cancelled = true;
-                    return Flow::Stop;
-                }
-                Ok(other) => self.pending_controls.push_back(other),
+            if op.recv(&self.wake).is_err() {
+                // Every controller and the handle are gone: nobody can
+                // consume or control this replay any more.
+                self.cancelled = true;
+                return Flow::Stop;
             }
+        }
+    }
+
+    /// Final event after the run: waits for the consumer (who drains until
+    /// disconnect on shutdown/drop) or fails if it is gone. Not interrupted
+    /// by cancel, so `Ended { Cancelled }` is delivered.
+    fn send_final(&mut self, ev: SourceEvent) {
+        // Samples batched but not yet sent are discarded on cancel.
+        self.batch.clear();
+        if self.out.send(ev).is_ok() {
+            ReplayStats::bump(&self.stats.events_sent, 1);
         }
     }
 
@@ -388,6 +534,7 @@ impl<C: Clock> Engine<'_, C> {
     }
 
     fn apply(&mut self, c: Control) -> Flow {
+        ReplayStats::bump(&self.stats.controls_applied, 1);
         match c {
             Control::Cancel => {
                 self.cancelled = true;
@@ -468,21 +615,31 @@ impl<C: Clock> Engine<'_, C> {
     }
 
     fn process_controls(&mut self) -> Flow {
+        if self.cancel_requested() {
+            return Flow::Stop;
+        }
         let now = self.clock.now_ns();
         while self.scripted.front().is_some_and(|s| s.at_clock_ns <= now) {
             if let Some(s) = self.scripted.pop_front() {
                 self.pending_controls.push_back(s.control);
             }
         }
-        while let Ok(c) = self.ctrl.try_recv() {
-            self.pending_controls.push_back(c);
+        // Take at most what the bounded queue held at this moment.
+        for _ in 0..self.ctrl.len() {
+            match self.ctrl.try_recv() {
+                Ok(c) => self.pending_controls.push_back(c),
+                Err(_) => break,
+            }
         }
+        self.stats
+            .pending_controls_peak
+            .fetch_max(self.pending_controls.len() as u64, Ordering::Relaxed);
         while let Some(c) = self.pending_controls.pop_front() {
             if let Flow::Stop = self.apply(c) {
                 return Flow::Stop;
             }
-            if self.cancelled {
-                break;
+            if self.cancel_requested() {
+                return Flow::Stop;
             }
         }
         Flow::Continue
@@ -598,7 +755,11 @@ impl<C: Clock> Engine<'_, C> {
     fn run(mut self) {
         let end_reason = self.run_inner();
         if let Some(r) = end_reason {
-            let _ = self.emit(SourceEvent::Ended { reason: r });
+            if r == EndReason::Cancelled {
+                self.send_final(SourceEvent::Ended { reason: r });
+            } else {
+                let _ = self.emit(SourceEvent::Ended { reason: r });
+            }
         }
         self.stats
             .clock_ns_at_end
@@ -616,7 +777,7 @@ impl<C: Clock> Engine<'_, C> {
             if let Flow::Stop = self.process_controls() {
                 return self.cancelled.then_some(EndReason::Cancelled);
             }
-            if self.cancelled {
+            if self.cancel_requested() {
                 return Some(EndReason::Cancelled);
             }
             if self.paused {
@@ -685,14 +846,14 @@ impl<C: Clock> Engine<'_, C> {
 #[derive(Debug)]
 pub struct ReplayHandle {
     rx: Receiver<SourceEvent>,
-    ctrl: Sender<Control>,
+    ctrl: ReplayController,
     join: Option<JoinHandle<()>>,
     stats: Arc<ReplayStats>,
     ended: bool,
 }
 
 impl ReplayHandle {
-    pub fn controller(&self) -> Sender<Control> {
+    pub fn controller(&self) -> ReplayController {
         self.ctrl.clone()
     }
 
@@ -714,9 +875,14 @@ impl ReplayHandle {
 
     /// Cancel and wait for the engine thread.
     pub fn shutdown(mut self) {
-        let _ = self.ctrl.send(Control::Cancel);
-        // Drain so a blocked send can complete.
-        while self.rx.try_recv().is_ok() {}
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        self.ctrl.cancel();
+        // Drain until the engine thread drops its sender: any send it is
+        // blocked in completes, so it cannot deadlock.
+        for _ in self.rx.iter() {}
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
@@ -725,11 +891,7 @@ impl ReplayHandle {
 
 impl Drop for ReplayHandle {
     fn drop(&mut self) {
-        let _ = self.ctrl.send(Control::Cancel);
-        while self.rx.try_recv().is_ok() {}
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
-        }
+        self.stop();
     }
 }
 
@@ -776,6 +938,9 @@ fn validate(session: &Session, cfg: &ReplayConfig) -> Result<(Vec<u32>, i64, i64
     }
     if cfg.queue_capacity == 0 {
         return Err(ConfigError::InvalidQueue);
+    }
+    if !(1..=65_536).contains(&cfg.control_capacity) {
+        return Err(ConfigError::InvalidControlQueue);
     }
     let usable = |c: u32| {
         session
@@ -838,9 +1003,18 @@ pub fn spawn<C: Clock + 'static>(
 ) -> Result<ReplayHandle, ConfigError> {
     let (channels, start, end) = validate(&session, &cfg)?;
     let (out_tx, out_rx) = bounded(cfg.queue_capacity);
-    let (ctrl_tx, ctrl_rx) = unbounded();
+    let (ctrl_tx, ctrl_rx) = bounded(cfg.control_capacity);
+    let (wake_tx, wake_rx) = bounded(1);
+    let cancel_flag = Arc::new(AtomicBool::new(false));
     let stats = Arc::new(ReplayStats::default());
     let st = stats.clone();
+    let controller = ReplayController {
+        tx: ctrl_tx,
+        wake: wake_tx,
+        cancel: cancel_flag.clone(),
+        stats: stats.clone(),
+        capacity: cfg.control_capacity,
+    };
     let join = std::thread::Builder::new()
         .name("replay".into())
         .spawn(move || {
@@ -879,6 +1053,8 @@ pub fn spawn<C: Clock + 'static>(
                 clock,
                 out: out_tx,
                 ctrl: ctrl_rx,
+                wake: wake_rx,
+                cancel_flag,
                 stats: st,
                 pseudo,
                 next_pseudo: 0,
@@ -902,7 +1078,7 @@ pub fn spawn<C: Clock + 'static>(
         .expect("spawn replay thread");
     Ok(ReplayHandle {
         rx: out_rx,
-        ctrl: ctrl_tx,
+        ctrl: controller,
         join: Some(join),
         stats,
         ended: false,
