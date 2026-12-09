@@ -1,0 +1,1354 @@
+//! `simtel` — Simracing Telemetry command-line interface (v0.0.1).
+//!
+//! See `docs/CLI.md` for the full reference.
+
+/// `println!` that exits quietly when stdout is a closed pipe (e.g. `| head`).
+macro_rules! outln {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        if let Err(e) = writeln!(std::io::stdout(), $($t)*) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                std::process::exit(0);
+            }
+            eprintln!("error writing output: {e}");
+            std::process::exit(2);
+        }
+    }};
+}
+
+mod metrics;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+use telemetry_core::canonical::MappingTable;
+use telemetry_core::capability::{CanonicalStatus, CapabilityReport};
+use telemetry_core::channel::{ChannelStatus, QualityFlag};
+use telemetry_core::session::{LapCertainty, Session, SessionId, SessionMeta};
+use telemetry_core::source::SourceEvent;
+use telemetry_inventory::{InventoryLimits, RecordingStatus};
+use telemetry_motec::{IdentityOverrides, ImportOptions, InputFile, import_ld};
+use telemetry_replay::clock::{RealClock, VirtualClock};
+use telemetry_replay::{Control, Fault, ReplayConfig, ScheduledControl, Speed, TraceHasher};
+use telemetry_storage::{InsertOutcome, Store, StoreOptions};
+
+type CliResult<T> = Result<T, String>;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "simtel",
+    version,
+    about = "Simracing Telemetry: import, inspect, store and replay telemetry (local only)"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Args, Debug, Clone)]
+struct StoreArg {
+    /// Store directory [env: SIMTEL_STORE; default: platform data dir]
+    #[arg(long)]
+    store: Option<PathBuf>,
+}
+
+/// Store argument of commands that write to the store.
+#[derive(Args, Debug, Clone)]
+struct WriteStoreArg {
+    #[command(flatten)]
+    store: StoreArg,
+    /// Seconds a write waits for another writer's store lock
+    #[arg(long, default_value_t = 30.0, value_parser = parse_lock_timeout)]
+    lock_timeout: f64,
+}
+
+fn parse_lock_timeout(s: &str) -> Result<f64, String> {
+    let v: f64 = s.parse().map_err(|_| format!("{s:?} is not a number"))?;
+    if v.is_finite() && (0.0..=3600.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err("must be between 0 and 3600 seconds".into())
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Inventory a directory or .7z archive of recordings (read-only)
+    Inventory {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+        /// Write the JSON report to this file
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Maximum size of a single entry (MiB)
+        #[arg(long, default_value_t = 2048)]
+        max_entry_mib: u64,
+        /// LD/LDX entries above this size (MiB) are listed, not parsed
+        #[arg(long, default_value_t = 512)]
+        max_parse_mib: u64,
+        /// 7z decoder threads (resource policy: <= 4)
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=4))]
+        threads: u32,
+    },
+    /// Extract selected entries of a .7z archive safely (no overwrite)
+    Extract {
+        archive: PathBuf,
+        #[arg(long)]
+        dest: PathBuf,
+        /// Substring filter on entry paths (repeatable; default: all)
+        #[arg(long)]
+        include: Vec<String>,
+        #[arg(long, default_value_t = 2048)]
+        max_entry_mib: u64,
+    },
+    /// Import an LD file (and its .ldx sidecar) into the store
+    Import(ImportArgs),
+    /// Show channel inventory and capabilities of an LD file or stored session
+    Inspect {
+        /// Path to an .ld file, or a session ID (s-...)
+        target: String,
+        #[command(flatten)]
+        store: StoreArg,
+        #[arg(long)]
+        json: bool,
+        /// Show personal fields (driver, comment) instead of redacting them
+        #[arg(long)]
+        show_personal: bool,
+        /// Include per-channel value statistics (decodes all samples)
+        #[arg(long)]
+        stats: bool,
+        #[arg(long)]
+        mapping: Option<PathBuf>,
+    },
+    /// List stored sessions
+    List {
+        #[command(flatten)]
+        store: StoreArg,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify checksums of a stored session
+    Verify {
+        session: String,
+        #[command(flatten)]
+        store: StoreArg,
+    },
+    /// Export a stored session (manifest.json + data.stdata)
+    Export {
+        session: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        include_personal: bool,
+        #[command(flatten)]
+        store: StoreArg,
+    },
+    /// Replay a stored session through the deterministic replay engine
+    Replay(ReplayArgs),
+    /// Check environment and store health
+    Doctor {
+        #[command(flatten)]
+        store: WriteStoreArg,
+        /// Verify every chunk of every session
+        #[arg(long)]
+        deep: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write a deterministic SYNTHETIC LD/LDX fixture (test data, not a recording)
+    SynthLd {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, value_enum, default_value_t = Profile::Small)]
+        profile: Profile,
+    },
+    /// Record raw shared-memory regions (Windows; ABI unverified)
+    RawRecord {
+        /// Recorder config JSON (regions, counter offsets); see docs/ACEVO-ABI.md
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 100)]
+        hz: u32,
+        #[arg(long, default_value_t = 10)]
+        seconds: u64,
+        #[arg(long, default_value_t = 1024)]
+        max_mib: u64,
+    },
+    /// Verify and summarize a raw recording
+    RawInspect {
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Profile {
+    Small,
+    Representative,
+}
+
+#[derive(Args, Debug)]
+struct ImportArgs {
+    /// LD file
+    file: PathBuf,
+    /// Explicit LDX sidecar (default: same name with .ldx, if present)
+    #[arg(long, conflicts_with = "no_ldx")]
+    ldx: Option<PathBuf>,
+    #[arg(long)]
+    no_ldx: bool,
+    #[command(flatten)]
+    store: WriteStoreArg,
+    /// Simulator name asserted by the user (never inferred)
+    #[arg(long)]
+    simulator: Option<String>,
+    #[arg(long)]
+    simulator_build: Option<String>,
+    #[arg(long)]
+    layout: Option<String>,
+    /// Mapping rules JSON (see docs/CLI.md)
+    #[arg(long)]
+    mapping: Option<PathBuf>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ReplayArgs {
+    session: String,
+    #[command(flatten)]
+    store: StoreArg,
+    /// 0.01..1000 (e.g. 0.1, 1, 10) or `unpaced`
+    #[arg(long, default_value = "1")]
+    speed: String,
+    /// Replay N times in total (loop)
+    #[arg(long)]
+    loops: Option<u32>,
+    /// Start time (s)
+    #[arg(long)]
+    from: Option<f64>,
+    /// End time (s)
+    #[arg(long)]
+    to: Option<f64>,
+    /// Replay only lap index N (0-based; uncertain laps are labelled)
+    #[arg(long, conflicts_with_all = ["from", "to"])]
+    lap: Option<usize>,
+    /// Channel indices (comma-separated)
+    #[arg(long, value_delimiter = ',')]
+    channels: Option<Vec<u32>>,
+    /// Inject a gap FROM_S:TO_S[:CH,CH...]
+    #[arg(long)]
+    gap: Vec<String>,
+    /// Inject a disconnect AT_S:DURATION_S
+    #[arg(long)]
+    disconnect: Vec<String>,
+    /// Scripted control at replay-clock time: `pause@S`, `resume@S`,
+    /// `seek@S=TARGET_S`, `speed@S=FACTOR`, `cancel@S`
+    #[arg(long)]
+    at: Vec<String>,
+    /// Use the deterministic virtual clock (no real-time waiting)
+    #[arg(long)]
+    virtual_clock: bool,
+    /// Event output
+    #[arg(long, value_enum, default_value_t = OutputMode::Summary)]
+    output: OutputMode,
+    /// Stop printing JSONL after N events (summary still complete)
+    #[arg(long, default_value_t = 1000)]
+    max_print: u64,
+    /// Output queue capacity (events)
+    #[arg(long, default_value_t = 64)]
+    queue: usize,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum OutputMode {
+    Summary,
+    Jsonl,
+}
+
+fn default_store() -> PathBuf {
+    if let Some(p) = std::env::var_os("SIMTEL_STORE") {
+        return PathBuf::from(p);
+    }
+    #[cfg(windows)]
+    if let Some(p) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(p).join("simracing-telemetry");
+    }
+    if let Some(p) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(p).join("simracing-telemetry");
+    }
+    if let Some(h) = std::env::var_os("HOME") {
+        return PathBuf::from(h).join(".local/share/simracing-telemetry");
+    }
+    PathBuf::from("simtel-store")
+}
+
+fn store_options(a: &WriteStoreArg) -> StoreOptions {
+    StoreOptions {
+        lock_timeout: std::time::Duration::from_secs_f64(a.lock_timeout),
+        hook: debug_pause_hook(),
+        ..StoreOptions::default()
+    }
+}
+
+/// Test aid for multi-process concurrency tests: with
+/// `SIMTEL_DEBUG_PAUSE_AT=tmp|renamed[:MILLIS]` an import announces the sync
+/// point on stderr and sleeps there (default 60 s) while holding the store
+/// write lock. Has no other effect.
+fn debug_pause_hook() -> telemetry_storage::SyncHook {
+    use telemetry_storage::{SyncHook, SyncPoint};
+    let Ok(v) = std::env::var("SIMTEL_DEBUG_PAUSE_AT") else {
+        return SyncHook::default();
+    };
+    let (point, ms) = v.split_once(':').unwrap_or((v.as_str(), "60000"));
+    let point = match point {
+        "tmp" => SyncPoint::TmpWritten,
+        "renamed" => SyncPoint::Renamed,
+        _ => return SyncHook::default(),
+    };
+    let ms: u64 = ms.parse().unwrap_or(60_000).min(600_000);
+    SyncHook(Some(std::sync::Arc::new(move |p| {
+        if p == point {
+            eprintln!("simtel-debug: paused at {p:?}");
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    })))
+}
+
+/// Recovery is never silent: report what was removed or found damaged.
+fn report_recovery(rep: &telemetry_storage::ReconcileReport) {
+    if !rep.is_clean() {
+        eprintln!(
+            "store reconciliation: removed {} tmp file(s), {} orphan data file(s); damaged sessions: {:?}",
+            rep.removed_tmp_files.len(),
+            rep.removed_orphan_data_files.len(),
+            rep.damaged_sessions
+        );
+    }
+}
+
+/// Read-only handle: no lock, no recovery, never modifies the store.
+fn open_store_ro(a: &StoreArg) -> CliResult<Store> {
+    let root = a.store.clone().unwrap_or_else(default_store);
+    Store::open_read_only(&root, StoreOptions::default()).map_err(|e| e.to_string())
+}
+
+/// Read-write handle (runs recovery under the store write lock).
+fn open_store(a: &WriteStoreArg) -> CliResult<Store> {
+    let root = a.store.store.clone().unwrap_or_else(default_store);
+    let (st, rep) = Store::open(&root, store_options(a)).map_err(|e| e.to_string())?;
+    report_recovery(&rep);
+    Ok(st)
+}
+
+fn parse_session(s: &str) -> CliResult<SessionId> {
+    SessionId::parse(s).ok_or_else(|| format!("invalid session id {s:?} (expected s-<16 hex>)"))
+}
+
+fn read_limited(p: &Path, max: u64) -> CliResult<Vec<u8>> {
+    let md = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    if md.len() > max {
+        return Err(format!("{}: larger than {max} bytes", p.display()));
+    }
+    std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn load_mapping(p: &Option<PathBuf>) -> CliResult<MappingTable> {
+    match p {
+        None => Ok(MappingTable::builtin_empty()),
+        Some(p) => {
+            let b = read_limited(p, 4 << 20)?;
+            let t: MappingTable =
+                serde_json::from_slice(&b).map_err(|e| format!("mapping file: {e}"))?;
+            t.validate()?;
+            Ok(t)
+        }
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn import_file(
+    file: &Path,
+    ldx: Option<&Path>,
+    opts: &ImportOptions,
+) -> CliResult<(Session, Option<PathBuf>)> {
+    let ld = read_limited(file, opts.ld_limits.max_file_bytes)?;
+    let side = match ldx {
+        Some(p) => Some(p.to_path_buf()),
+        None => {
+            let c = file.with_extension("ldx");
+            c.is_file().then_some(c)
+        }
+    };
+    let side_bytes = match &side {
+        Some(p) => Some(read_limited(p, opts.ldx_limits.max_bytes as u64)?),
+        None => None,
+    };
+    let ld_name = file_name(file);
+    let ldx_name = side.as_deref().map(file_name);
+    let s = import_ld(
+        InputFile {
+            file_name: &ld_name,
+            bytes: &ld,
+        },
+        side_bytes.as_deref().map(|b| InputFile {
+            file_name: ldx_name.as_deref().unwrap_or(""),
+            bytes: b,
+        }),
+        opts,
+    )
+    .map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok((s, side))
+}
+
+fn cmd_import(a: ImportArgs) -> CliResult<()> {
+    let opts = ImportOptions {
+        mapping: load_mapping(&a.mapping)?,
+        identity: IdentityOverrides {
+            simulator: a.simulator.clone(),
+            simulator_build: a.simulator_build.clone(),
+            layout: a.layout.clone(),
+            ..IdentityOverrides::default()
+        },
+        ..ImportOptions::default()
+    };
+    let (session, side) = if a.no_ldx {
+        let ld = read_limited(&a.file, opts.ld_limits.max_file_bytes)?;
+        let name = file_name(&a.file);
+        (
+            import_ld(
+                InputFile {
+                    file_name: &name,
+                    bytes: &ld,
+                },
+                None,
+                &opts,
+            )
+            .map_err(|e| e.to_string())?,
+            None,
+        )
+    } else {
+        import_file(&a.file, a.ldx.as_deref(), &opts)?
+    };
+    let mut st = open_store(&a.store)?;
+    let t = Instant::now();
+    let out = st.insert_session(&session).map_err(|e| e.to_string())?;
+    // Damaged sessions were already reported when the store was opened.
+    let mut rec = st.take_recovery_report();
+    rec.damaged_sessions.clear();
+    report_recovery(&rec);
+    let m = &session.meta;
+    let report = json!({
+        "outcome": match &out { InsertOutcome::Imported(_) => "imported", InsertOutcome::AlreadyPresent(_) => "already_present" },
+        "session_id": out.id().as_str(),
+        "source_sha256": m.source.primary_sha256(),
+        "ldx": side.as_ref().map(|p| file_name(p)),
+        "ldx_status": m.source.files.iter().find(|f| f.role == "ldx").map(|f| f.status.clone()),
+        "channels": m.channels.len(),
+        "samples": session.total_samples(),
+        "duration_s": m.duration_ns as f64 / 1e9,
+        "laps": m.laps.len(),
+        "synthetic": m.source.synthetic,
+        "store_ms": t.elapsed().as_millis(),
+        "notes": m.notes,
+    });
+    if a.json {
+        outln!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        outln!(
+            "{} {} ({} channels, {} samples, {:.1} s, {} laps{})",
+            report["outcome"].as_str().unwrap_or(""),
+            out.id(),
+            m.channels.len(),
+            session.total_samples(),
+            m.duration_ns as f64 / 1e9,
+            m.laps.len(),
+            if m.source.synthetic {
+                ", SYNTHETIC"
+            } else {
+                ""
+            }
+        );
+        for n in &m.notes {
+            outln!("  note: {n}");
+        }
+    }
+    Ok(())
+}
+
+fn flag_str(q: &QualityFlag) -> String {
+    match q {
+        QualityFlag::UnitUnknown => "unit-unknown".into(),
+        QualityFlag::UnitCaveat { .. } => "unit-caveat".into(),
+        QualityFlag::ConversionAmbiguous { .. } => "conversion-ambiguous".into(),
+        QualityFlag::ConversionInvalid { .. } => "conversion-invalid".into(),
+        QualityFlag::DatatypeAmbiguous { .. } => "datatype-ambiguous".into(),
+        QualityFlag::Truncated {
+            declared,
+            available,
+        } => format!("truncated({available}/{declared})"),
+        QualityFlag::MappingUnverified { .. } => "mapping-unverified".into(),
+        QualityFlag::RateUnknown => "rate-unknown".into(),
+        QualityFlag::Note { note } => note.clone(),
+    }
+}
+
+fn channel_stats(s: &Session) -> Vec<serde_json::Value> {
+    s.channels
+        .iter()
+        .map(|c| {
+            let (mut min, mut max, mut sum, mut valid, mut invalid) =
+                (f64::INFINITY, f64::NEG_INFINITY, 0.0, 0u64, 0u64);
+            for i in 0..c.len() {
+                match c.value(i) {
+                    Some((v, telemetry_core::sample::SampleValidity::Valid)) => {
+                        min = min.min(v);
+                        max = max.max(v);
+                        sum += v;
+                        valid += 1;
+                    }
+                    _ => invalid += 1,
+                }
+            }
+            json!({
+                "index": c.descriptor.index,
+                "name": c.descriptor.source_name,
+                "valid": valid,
+                "invalid": invalid,
+                "min": (valid > 0).then_some(min),
+                "max": (valid > 0).then_some(max),
+                "mean": (valid > 0).then(|| sum / valid as f64),
+                "first": c.value(0).map(|x| x.0).filter(|v| v.is_finite()),
+                "last": c.len().checked_sub(1).and_then(|i| c.value(i)).map(|x| x.0).filter(|v| v.is_finite()),
+            })
+        })
+        .collect()
+}
+
+fn meta_json(m: &SessionMeta, show_personal: bool) -> serde_json::Value {
+    let mut m = m.clone();
+    if !show_personal {
+        m.identity = m.identity.redacted();
+    }
+    serde_json::to_value(&m).unwrap_or_default()
+}
+
+fn print_inspect(m: &SessionMeta, cap: &CapabilityReport, show_personal: bool) {
+    let id = if show_personal {
+        m.identity.clone()
+    } else {
+        m.identity.redacted()
+    };
+    let v = |a: &Option<telemetry_core::session::Attributed>| {
+        a.as_ref()
+            .map(|x| format!("{} [{}]", x.value, x.origin))
+            .unwrap_or_else(|| "unknown".into())
+    };
+    outln!("session      {}", m.id);
+    outln!("schema       {}", m.schema_version);
+    outln!(
+        "source       {:?}{} parser={}",
+        m.source.kind,
+        if m.source.synthetic {
+            " (SYNTHETIC)"
+        } else {
+            ""
+        },
+        m.source.parser
+    );
+    for f in &m.source.files {
+        outln!(
+            "  file       {} {} {} bytes sha256={}",
+            f.role,
+            f.file_name,
+            f.size,
+            f.sha256
+        );
+        outln!("             status: {}", f.status);
+    }
+    outln!("simulator    {}", v(&id.simulator));
+    outln!("car          {}", v(&id.car));
+    outln!("venue        {}", v(&id.venue));
+    outln!("layout       {}", v(&id.layout));
+    outln!("event        {}", v(&id.event));
+    outln!("session name {}", v(&id.session_name));
+    outln!(
+        "recorded     {} {}",
+        v(&id.recorded_date),
+        v(&id.recorded_time)
+    );
+    outln!("device       {}", v(&id.device));
+    outln!("driver       {}", v(&id.driver));
+    outln!("comment      {}", v(&id.comment));
+    outln!("duration     {:.3} s", m.duration_ns as f64 / 1e9);
+    outln!("mapping      {}", m.source.mapping_version);
+    outln!(
+        "channels     {} total, {} available, {} unsupported, {} unknown unit",
+        cap.source_channels_total,
+        cap.source_channels_available,
+        cap.source_channels_unsupported.len(),
+        cap.source_channels_unknown_unit.len()
+    );
+    outln!("rates (Hz)   {:?}", cap.rates);
+    outln!(
+        "\n{:>4}  {:<32} {:<10} {:>6} {:>9} {:<6} {:<10} flags",
+        "#",
+        "name",
+        "unit",
+        "Hz",
+        "samples",
+        "type",
+        "canonical"
+    );
+    for c in &m.channels {
+        let status = match &c.status {
+            ChannelStatus::Available => String::new(),
+            ChannelStatus::Unsupported { reason } => format!(" UNSUPPORTED: {reason}"),
+        };
+        let flags: Vec<String> = c.quality.iter().map(flag_str).collect();
+        outln!(
+            "{:>4}  {:<32} {:<10} {:>6} {:>9} {:<6} {:<10} {}{}",
+            c.index,
+            c.source_name,
+            c.source_unit,
+            c.nominal_hz().map(|h| h.to_string()).unwrap_or("-".into()),
+            c.sample_count,
+            c.scalar_type
+                .map(|t| format!("{t:?}").to_lowercase())
+                .unwrap_or("-".into()),
+            c.canonical
+                .as_ref()
+                .map(|m| m.canonical_id.clone())
+                .unwrap_or("-".into()),
+            flags.join(","),
+            status
+        );
+    }
+    outln!("\nlaps ({})", m.laps.len());
+    for l in &m.laps {
+        let cert = match &l.certainty {
+            LapCertainty::Verified { .. } => "verified".to_string(),
+            LapCertainty::Uncertain { reasons } => format!("UNCERTAIN: {}", reasons.join("; ")),
+        };
+        outln!(
+            "  {:>3}  {:>9.3} s .. {:>9.3} s  ({:>8.3} s)  valid={:?} complete={:?}  {}",
+            l.index,
+            l.start_ns as f64 / 1e9,
+            l.end_ns as f64 / 1e9,
+            l.duration_ns() as f64 / 1e9,
+            l.valid,
+            l.complete,
+            cert
+        );
+    }
+    let avail = cap.canonical_available();
+    outln!(
+        "\ncanonical    {avail} of {} canonical channels available",
+        cap.canonical.len()
+    );
+    for (k, s) in &cap.canonical {
+        if !matches!(s, CanonicalStatus::Missing) {
+            outln!("  {k}: {s:?}");
+        }
+    }
+    if !m.notes.is_empty() {
+        outln!("\nnotes");
+        for n in &m.notes {
+            outln!("  - {n}");
+        }
+    }
+}
+
+fn cmd_inspect(
+    target: &str,
+    store: &StoreArg,
+    json_out: bool,
+    show_personal: bool,
+    stats: bool,
+    mapping: &Option<PathBuf>,
+) -> CliResult<()> {
+    let session: Session = if let Some(id) = SessionId::parse(target) {
+        let st = open_store_ro(store)?;
+        st.load(&id).map_err(|e| e.to_string())?
+    } else {
+        let opts = ImportOptions {
+            mapping: load_mapping(mapping)?,
+            ..ImportOptions::default()
+        };
+        import_file(Path::new(target), None, &opts)?.0
+    };
+    let cap = CapabilityReport::from_channels(&session.meta.channels);
+    if json_out {
+        let mut v = json!({
+            "session": meta_json(&session.meta, show_personal),
+            "capabilities": cap,
+            "total_samples": session.total_samples(),
+        });
+        if stats {
+            v["channel_stats"] = channel_stats(&session).into();
+        }
+        outln!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+    } else {
+        print_inspect(&session.meta, &cap, show_personal);
+        if stats {
+            outln!("\nstatistics (source units)");
+            for s in channel_stats(&session) {
+                outln!(
+                    "  #{:<3} {:<32} valid={} invalid={} min={} max={} mean={}",
+                    s["index"],
+                    s["name"].as_str().unwrap_or(""),
+                    s["valid"],
+                    s["invalid"],
+                    s["min"],
+                    s["max"],
+                    s["mean"]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_list(store: &StoreArg, json_out: bool) -> CliResult<()> {
+    let root = store.store.clone().unwrap_or_else(default_store);
+    let l = match Store::open_read_only(&root, StoreOptions::default()) {
+        Ok(st) => st.list().map_err(|e| e.to_string())?,
+        // Nothing imported yet: an empty list, not an error.
+        Err(telemetry_storage::StoreError::NoStore(_)) => Vec::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    if json_out {
+        outln!("{}", serde_json::to_string_pretty(&l).unwrap_or_default());
+        return Ok(());
+    }
+    outln!(
+        "{:<18} {:<9} {:>9} {:>5} {:>9} {:<24} {:<24} source",
+        "id",
+        "status",
+        "duration",
+        "ch",
+        "laps(unc)",
+        "car",
+        "venue"
+    );
+    for s in l {
+        outln!(
+            "{:<18} {:<9} {:>8.1}s {:>5} {:>4}({:>3}) {:<24} {:<24} {}{}",
+            s.id,
+            s.status,
+            s.duration_s,
+            s.channels,
+            s.laps,
+            s.uncertain_laps,
+            s.car.unwrap_or("unknown".into()),
+            s.venue.unwrap_or("unknown".into()),
+            s.source_file,
+            if s.synthetic { " [SYNTHETIC]" } else { "" }
+        );
+    }
+    Ok(())
+}
+
+fn secs_to_ns(s: f64) -> CliResult<i64> {
+    if !s.is_finite() || !(0.0..=1e7).contains(&s) {
+        return Err(format!("invalid time {s}"));
+    }
+    Ok((s * 1e9).round() as i64)
+}
+
+fn parse_at(spec: &str) -> CliResult<ScheduledControl> {
+    let (cmd, rest) = spec
+        .split_once('@')
+        .ok_or_else(|| format!("--at {spec:?}: expected CMD@SECONDS[=ARG]"))?;
+    let (t, arg) = match rest.split_once('=') {
+        Some((t, a)) => (t, Some(a)),
+        None => (rest, None),
+    };
+    let t: f64 = t.parse().map_err(|_| format!("--at {spec:?}: bad time"))?;
+    let at_clock_ns = secs_to_ns(t)? as u64;
+    let control = match (cmd, arg) {
+        ("pause", None) => Control::Pause,
+        ("resume", None) => Control::Resume,
+        ("cancel", None) => Control::Cancel,
+        ("seek", Some(a)) => Control::Seek(secs_to_ns(
+            a.parse()
+                .map_err(|_| format!("--at {spec:?}: bad seek target"))?,
+        )?),
+        ("speed", Some(a)) => {
+            Control::SetSpeed(Speed::parse(a).ok_or_else(|| format!("--at {spec:?}: bad speed"))?)
+        }
+        _ => return Err(format!("--at {spec:?}: unknown control")),
+    };
+    Ok(ScheduledControl {
+        at_clock_ns,
+        control,
+    })
+}
+
+fn cmd_replay(a: ReplayArgs) -> CliResult<()> {
+    let id = parse_session(&a.session)?;
+    let st = open_store_ro(&a.store)?;
+    let t_load = Instant::now();
+    let session = Arc::new(st.load(&id).map_err(|e| e.to_string())?);
+    let load_ms = t_load.elapsed().as_millis();
+    let speed = Speed::parse(&a.speed).ok_or("invalid --speed (0.01..1000 or unpaced)")?;
+    let mut range = None;
+    let mut lap_note = None;
+    if let Some(n) = a.lap {
+        let lap =
+            session.meta.laps.get(n).ok_or_else(|| {
+                format!("lap {n} does not exist ({} laps)", session.meta.laps.len())
+            })?;
+        if let LapCertainty::Uncertain { reasons } = &lap.certainty {
+            lap_note = Some(format!(
+                "lap {n} boundaries are UNCERTAIN: {}",
+                reasons.join("; ")
+            ));
+        }
+        range = Some((lap.start_ns, lap.end_ns));
+    } else if a.from.is_some() || a.to.is_some() {
+        let f = secs_to_ns(a.from.unwrap_or(0.0))?;
+        let t = match a.to {
+            Some(t) => secs_to_ns(t)?,
+            None => session.meta.duration_ns,
+        };
+        range = Some((f, t));
+    }
+    let mut faults = Vec::new();
+    for g in &a.gap {
+        let p: Vec<&str> = g.splitn(3, ':').collect();
+        if p.len() < 2 {
+            return Err(format!("--gap {g:?}: expected FROM:TO[:CH,...]"));
+        }
+        let f = secs_to_ns(p[0].parse().map_err(|_| format!("--gap {g:?}"))?)?;
+        let t = secs_to_ns(p[1].parse().map_err(|_| format!("--gap {g:?}"))?)?;
+        let channels = match p.get(2) {
+            Some(c) => Some(
+                c.split(',')
+                    .map(|x| x.trim().parse::<u32>().map_err(|_| format!("--gap {g:?}")))
+                    .collect::<CliResult<Vec<_>>>()?,
+            ),
+            None => None,
+        };
+        faults.push(Fault::Gap {
+            from_ns: f,
+            to_ns: t,
+            channels,
+        });
+    }
+    for d in &a.disconnect {
+        let (x, y) = d
+            .split_once(':')
+            .ok_or_else(|| format!("--disconnect {d:?}: expected AT:DURATION"))?;
+        faults.push(Fault::Disconnect {
+            at_ns: secs_to_ns(x.parse().map_err(|_| format!("--disconnect {d:?}"))?)?,
+            duration_ns: secs_to_ns(y.parse().map_err(|_| format!("--disconnect {d:?}"))?)?,
+        });
+    }
+    let scripted =
+        a.at.iter()
+            .map(|s| parse_at(s))
+            .collect::<CliResult<Vec<_>>>()?;
+    let cfg = ReplayConfig {
+        speed,
+        looping: a.loops.is_some_and(|n| n > 1),
+        max_loops: a.loops,
+        range,
+        channels: a.channels.clone(),
+        faults,
+        scripted,
+        queue_capacity: a.queue.max(1),
+        ..ReplayConfig::default()
+    };
+    if let Some(n) = &lap_note {
+        eprintln!("warning: {n}");
+    }
+    let before = metrics::Snapshot::take();
+    let t0 = Instant::now();
+    let mut handle = if a.virtual_clock {
+        telemetry_replay::spawn(session.clone(), cfg, VirtualClock::new())
+    } else {
+        telemetry_replay::spawn(session.clone(), cfg, RealClock::new())
+    }
+    .map_err(|e| e.to_string())?;
+    let stats = handle.stats();
+    let mut hasher = TraceHasher::new();
+    let mut printed = 0u64;
+    let mut gaps = 0u64;
+    let mut end = String::new();
+    let mut first_sample_t: Option<i64> = None;
+    let mut last_sample_t: Option<i64> = None;
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    while let Some(ev) = handle.recv() {
+        hasher.update(&ev);
+        match &ev {
+            SourceEvent::Samples(v) => {
+                if first_sample_t.is_none() {
+                    first_sample_t = v.first().map(|s| s.t_ns);
+                }
+                last_sample_t = v.last().map(|s| s.t_ns);
+            }
+            SourceEvent::Gap { .. } | SourceEvent::Disconnected { .. } => gaps += 1,
+            SourceEvent::Ended { reason } => end = format!("{reason:?}"),
+            _ => {}
+        }
+        if a.output == OutputMode::Jsonl && printed < a.max_print {
+            use std::io::Write;
+            let line = match &ev {
+                SourceEvent::Header(h) => json!({"event": "header", "schema": h.schema_version,
+                    "mode": h.mode, "epoch": h.epoch, "session": h.session.id, "channels": h.session.channels.len()}),
+                other => serde_json::to_value(other).unwrap_or_default(),
+            };
+            if let Err(e) = writeln!(out, "{line}") {
+                if e.kind() == std::io::ErrorKind::BrokenPipe {
+                    // Consumer went away (e.g. `| head`): stop quietly.
+                    std::process::exit(0);
+                }
+                return Err(format!("writing output: {e}"));
+            }
+            printed += 1;
+        }
+    }
+    drop(out);
+    let wall = t0.elapsed();
+    let after = metrics::Snapshot::take();
+    let samples = hasher.samples();
+    let events = hasher.events();
+    let span_s = match (first_sample_t, last_sample_t) {
+        (Some(a), Some(b)) => (b - a) as f64 / 1e9,
+        _ => 0.0,
+    };
+    let virt_s = stats
+        .clock_ns_at_end
+        .load(std::sync::atomic::Ordering::Relaxed) as f64
+        / 1e9;
+    let summary = json!({
+        "session": id.as_str(),
+        "speed": speed.label(),
+        "clock": if a.virtual_clock { "virtual" } else { "real" },
+        "events": events,
+        "samples": samples,
+        "gap_or_disconnect_events": gaps,
+        "ended": end,
+        "trace_sha256": hasher.finish(),
+        "load_ms": load_ms,
+        "wall_s": wall.as_secs_f64(),
+        "replay_clock_s": virt_s,
+        "stream_span_s": span_s,
+        "achieved_speed": if wall.as_secs_f64() > 0.0 && !a.virtual_clock { Some(span_s / wall.as_secs_f64()) } else { None },
+        "samples_per_s": if wall.as_secs_f64() > 0.0 { samples as f64 / wall.as_secs_f64() } else { 0.0 },
+        "max_lag_ms": stats.max_lag_ns.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6,
+        "paused_wakeups": stats.paused_wakeups.load(std::sync::atomic::Ordering::Relaxed),
+        "process": metrics::delta_json(&before, &after, wall),
+        "lap_note": lap_note,
+    });
+    // In JSONL mode stdout carries the event stream, so the summary goes to
+    // stderr; otherwise the summary (JSON) is the stdout payload.
+    if a.output == OutputMode::Jsonl {
+        eprintln!(
+            "{}",
+            serde_json::to_string_pretty(&summary).unwrap_or_default()
+        );
+    } else {
+        outln!(
+            "{}",
+            serde_json::to_string_pretty(&summary).unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+fn cmd_doctor(store: &WriteStoreArg, deep: bool, json_out: bool) -> CliResult<bool> {
+    let root = store.store.store.clone().unwrap_or_else(default_store);
+    let mut ok = true;
+    let mut checks = Vec::new();
+    let mut add = |name: &str, pass: bool, detail: String| {
+        checks.push(json!({"check": name, "ok": pass, "detail": detail}));
+        pass
+    };
+    add(
+        "build",
+        true,
+        format!(
+            "simtel {} schema {} on {}/{} ({} logical CPUs)",
+            env!("CARGO_PKG_VERSION"),
+            telemetry_core::SCHEMA_VERSION,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(0)
+        ),
+    );
+    match Store::open(&root, store_options(store)) {
+        Err(e) => {
+            ok &= add("store-open", false, format!("{}: {e}", root.display()));
+        }
+        Ok((st, rep)) => {
+            add("store-open", true, root.display().to_string());
+            ok &= add(
+                "reconcile",
+                rep.damaged_sessions.is_empty(),
+                format!(
+                    "removed tmp={} orphans={} damaged={:?}",
+                    rep.removed_tmp_files.len(),
+                    rep.removed_orphan_data_files.len(),
+                    rep.damaged_sessions
+                ),
+            );
+            let ic = st.integrity_check().unwrap_or_else(|e| e.to_string());
+            ok &= add("catalog-integrity", ic == "ok", ic);
+            let list = st.list().map_err(|e| e.to_string())?;
+            add("sessions", true, format!("{} session(s)", list.len()));
+            let damaged = st.damaged().unwrap_or_default();
+            ok &= add("damaged", damaged.is_empty(), format!("{damaged:?}"));
+            if deep {
+                for s in &list {
+                    let id = parse_session(&s.id)?;
+                    let v = st.verify(&id).map_err(|e| e.to_string())?;
+                    ok &= add(
+                        &format!("verify {}", s.id),
+                        v.ok(),
+                        format!("{} chunks, errors: {:?}", v.chunks_checked, v.chunk_errors),
+                    );
+                }
+            }
+            match telemetry_storage::free_space(&root) {
+                Some(f) => {
+                    ok &= add(
+                        "free-space",
+                        f >= 10 << 30,
+                        format!(
+                            "{:.1} GiB free (policy minimum 10 GiB)",
+                            f as f64 / (1u64 << 30) as f64
+                        ),
+                    )
+                }
+                None => {
+                    add("free-space", true, "unknown on this platform".into());
+                }
+            }
+        }
+    }
+    add(
+        "native-capture",
+        true,
+        "AC EVO native capture: NOT VALIDATED (ABI unverified; gaming PC required, SPEC-005)"
+            .into(),
+    );
+    if json_out {
+        outln!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"ok": ok, "checks": checks})).unwrap_or_default()
+        );
+    } else {
+        for c in &checks {
+            outln!(
+                "[{}] {:<22} {}",
+                if c["ok"].as_bool() == Some(true) {
+                    " ok "
+                } else {
+                    "FAIL"
+                },
+                c["check"].as_str().unwrap_or(""),
+                c["detail"].as_str().unwrap_or("")
+            );
+        }
+        outln!("overall: {}", if ok { "ok" } else { "problems found" });
+    }
+    Ok(ok)
+}
+
+fn cmd_inventory(
+    path: &Path,
+    json_out: bool,
+    out: &Option<PathBuf>,
+    limits: InventoryLimits,
+) -> CliResult<()> {
+    let t = Instant::now();
+    let rep = telemetry_inventory::inventory(path, &limits).map_err(|e| e.to_string())?;
+    let j = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+    if let Some(o) = out {
+        std::fs::write(o, &j).map_err(|e| format!("{}: {e}", o.display()))?;
+    }
+    if json_out {
+        outln!("{j}");
+        return Ok(());
+    }
+    outln!(
+        "{} {} — {} entries ({} rejected), {:.1} MiB declared, {:.1} s",
+        rep.input_kind,
+        rep.input_name,
+        rep.entries_total,
+        rep.entries_rejected,
+        rep.declared_bytes_total as f64 / (1 << 20) as f64,
+        t.elapsed().as_secs_f64()
+    );
+    if let Some(h) = &rep.input_sha256 {
+        outln!("sha256 {h}");
+    }
+    outln!("categories {:?}", rep.category_counts);
+    for e in rep.entries.iter().filter(|e| e.rejection.is_some()) {
+        outln!(
+            "  {} {}: {}",
+            if e.accepted { "note  " } else { "REJECT" },
+            e.path,
+            e.rejection.as_deref().unwrap_or("")
+        );
+    }
+    outln!("\nrecordings ({})", rep.recordings.len());
+    for r in &rep.recordings {
+        let st = match &r.status {
+            RecordingStatus::Ok => "ok".to_string(),
+            RecordingStatus::Empty(d) => format!("EMPTY ({d})"),
+            RecordingStatus::Invalid(d) => format!("INVALID ({d})"),
+            RecordingStatus::Skipped(d) => format!("SKIPPED ({d})"),
+        };
+        let h = r.header.as_ref();
+        outln!(
+            "  {} [{}] {} bytes, {:.1} s, {} ch ({} unsupported, {} unknown unit), rates {:?}, laps {} ({} uncertain), ldx {}",
+            r.path,
+            st,
+            r.size,
+            r.duration_s.unwrap_or(0.0),
+            r.channel_count,
+            r.unsupported_channels,
+            r.unknown_unit_channels,
+            r.rates_hz,
+            r.laps,
+            r.uncertain_laps,
+            r.ldx_status.as_deref().unwrap_or("absent")
+        );
+        if let Some(h) = h {
+            outln!(
+                "      vehicle={:?} venue={:?} date={:?} time={:?} device={:?} driver_present={} comment_present={}",
+                h.vehicle,
+                h.venue,
+                h.date,
+                h.time,
+                h.device,
+                h.driver_present,
+                h.comment_present
+            );
+        }
+    }
+    outln!("\nchannel union ({} names)", rep.channel_union.len());
+    for (n, a) in &rep.channel_union {
+        outln!(
+            "  {:<36} units={:?} rates={:?} in {} recording(s)",
+            n,
+            a.units,
+            a.rates_hz,
+            a.recordings
+        );
+    }
+    Ok(())
+}
+
+fn cmd_raw_record(config: &Path, out: &Path, hz: u32, seconds: u64, max_mib: u64) -> CliResult<()> {
+    let b = read_limited(config, 1 << 20)?;
+    let cfg: telemetry_acevo::region::RecorderConfig =
+        serde_json::from_slice(&b).map_err(|e| format!("config: {e}"))?;
+    cfg.validate()?;
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::AtomicBool;
+        use telemetry_acevo::recorder::{RealTicker, RecordLimits, Region, record};
+        use telemetry_acevo::windows::NamedMapping;
+        let maps = cfg
+            .regions
+            .iter()
+            .map(|r| {
+                NamedMapping::open(&r.mapping_name)
+                    .map_err(|e| format!("region {} ({}): {e}", r.id, r.mapping_name))
+            })
+            .collect::<CliResult<Vec<_>>>()?;
+        let regions: Vec<Region<'_>> = maps.iter().map(|m| Region { source: m }).collect();
+        let f = std::fs::File::create_new(out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let limits = RecordLimits {
+            rate_hz: hz,
+            max_ticks: Some(seconds.saturating_mul(u64::from(hz))),
+            max_bytes: max_mib << 20,
+            ..RecordLimits::default()
+        };
+        let (_, sum) = record(
+            std::io::BufWriter::new(f),
+            &cfg,
+            &regions,
+            &limits,
+            &mut RealTicker::new(),
+            &AtomicBool::new(false),
+        )
+        .map_err(|e| e.to_string())?;
+        outln!("{}", serde_json::to_string_pretty(&sum).unwrap_or_default());
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (out, hz, seconds, max_mib);
+        Err(
+            "raw-record needs Windows named shared memory; not available on this platform. \
+             Native AC EVO capture is unvalidated (SPEC-005)."
+                .into(),
+        )
+    }
+}
+
+fn cmd_raw_inspect(file: &Path, json_out: bool) -> CliResult<bool> {
+    let f = std::fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let rec = telemetry_acevo::raw::read_all(f, 16 << 30).map_err(|e| e.to_string())?;
+    let mut kinds = std::collections::BTreeMap::new();
+    for fr in &rec.frames {
+        *kinds.entry(format!("{:?}", fr.kind)).or_insert(0u64) += 1;
+    }
+    let span = match (rec.frames.first(), rec.frames.last()) {
+        (Some(a), Some(b)) => (b.mono_ns - a.mono_ns) as f64 / 1e9,
+        _ => 0.0,
+    };
+    let v = json!({
+        "header": rec.header,
+        "frames": rec.frames.len(),
+        "frame_kinds": kinds,
+        "span_s": span,
+        "issue": rec.issue.as_ref().map(|i| format!("{i:?}")),
+    });
+    if json_out {
+        outln!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+    } else {
+        outln!("frames       {}", rec.frames.len());
+        for (k, n) in &kinds {
+            outln!("  {k:<12} {n}");
+        }
+        outln!("span_s       {span:.3}");
+        match &rec.issue {
+            Some(i) => outln!("issue        {i:?}"),
+            None => outln!("issue        none"),
+        }
+    }
+    Ok(rec.issue.is_none())
+}
+
+fn run() -> CliResult<bool> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Inventory {
+            path,
+            json,
+            out,
+            max_entry_mib,
+            max_parse_mib,
+            threads,
+        } => {
+            let limits = InventoryLimits {
+                max_entry_bytes: max_entry_mib << 20,
+                max_parse_bytes: max_parse_mib << 20,
+                threads,
+                ..InventoryLimits::default()
+            };
+            cmd_inventory(&path, json, &out, limits)?;
+        }
+        Cmd::Extract {
+            archive,
+            dest,
+            include,
+            max_entry_mib,
+        } => {
+            let limits = InventoryLimits {
+                max_entry_bytes: max_entry_mib << 20,
+                ..InventoryLimits::default()
+            };
+            let files = telemetry_inventory::extract(&archive, &dest, &include, &limits)
+                .map_err(|e| e.to_string())?;
+            outln!(
+                "{}",
+                serde_json::to_string_pretty(&files).unwrap_or_default()
+            );
+        }
+        Cmd::Import(a) => cmd_import(a)?,
+        Cmd::Inspect {
+            target,
+            store,
+            json,
+            show_personal,
+            stats,
+            mapping,
+        } => cmd_inspect(&target, &store, json, show_personal, stats, &mapping)?,
+        Cmd::List { store, json } => cmd_list(&store, json)?,
+        Cmd::Verify { session, store } => {
+            let st = open_store_ro(&store)?;
+            let v = st
+                .verify(&parse_session(&session)?)
+                .map_err(|e| e.to_string())?;
+            outln!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            return Ok(v.ok());
+        }
+        Cmd::Export {
+            session,
+            out,
+            include_personal,
+            store,
+        } => {
+            let st = open_store_ro(&store)?;
+            let m = st
+                .export(&parse_session(&session)?, &out, include_personal)
+                .map_err(|e| e.to_string())?;
+            outln!("exported {}", m.display());
+        }
+        Cmd::Replay(a) => cmd_replay(a)?,
+        Cmd::Doctor { store, deep, json } => return cmd_doctor(&store, deep, json),
+        Cmd::SynthLd { out, profile } => {
+            let p = match profile {
+                Profile::Small => telemetry_motec::synth::SynthProfile::SMALL,
+                Profile::Representative => telemetry_motec::synth::SynthProfile::REPRESENTATIVE,
+            };
+            let (ld, ldx) = telemetry_motec::synth::generate(p);
+            let ldx_path = out.with_extension("ldx");
+            for (path, b) in [(&out, &ld), (&ldx_path, &ldx)] {
+                std::fs::write(path, b).map_err(|e| format!("{}: {e}", path.display()))?;
+                outln!(
+                    "wrote {} ({} bytes, sha256 {}) — SYNTHETIC test data",
+                    path.display(),
+                    b.len(),
+                    telemetry_core::hash::sha256_hex(b)
+                );
+            }
+        }
+        Cmd::RawRecord {
+            config,
+            out,
+            hz,
+            seconds,
+            max_mib,
+        } => cmd_raw_record(&config, &out, hz, seconds, max_mib)?,
+        Cmd::RawInspect { file, json } => return cmd_raw_inspect(&file, json),
+    }
+    Ok(true)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
+}

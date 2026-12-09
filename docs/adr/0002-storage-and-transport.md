@@ -1,0 +1,2 @@
+# ADR-0002: Local chunk storage and bounded streaming
+Status: proposed. SQLite catalog plus versioned compressed immutable chunks; HTTP and WebSocket on one port; latest-frame display with separate recording path. Alternatives: per-sample SQLite rows, JSON-only transport, external database. Benchmark before optimizing. Default localhost; explicit authenticated LAN access. Protocol and format versioned; no silent data loss.

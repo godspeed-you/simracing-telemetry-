@@ -1,0 +1,3 @@
+# think3 resource policy (AGENTS.md): at most min(4, logical cores) build jobs.
+[build]
+jobs = 4
