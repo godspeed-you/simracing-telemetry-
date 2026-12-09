@@ -1,6 +1,22 @@
 [package]
 name = "telemetry-acevo"
+description = "AC EVO adapter preparation: read-only raw shared-memory region recorder (ABI unverified; see docs/ACEVO-ABI.md)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
+
+[dependencies]
+telemetry-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+zstd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true
