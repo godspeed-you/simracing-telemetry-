@@ -5,11 +5,14 @@ replay recordings, with a live dashboard and coaching to follow. No cloud
 service, account or external API is required. License: **Apache-2.0** (see
 `LICENSE`).
 
-**Status: v0.0.1 / SPEC-001 in progress on branch `spec-001/foundation`, not
-released.** MoTeC LD/LDX import, durable local storage and deterministic replay
-work on Linux and Windows (CI) and have been checked against the owner's real recordings on Linux. Native
-Assetto Corsa EVO integration is **not** verified; it is deferred to SPEC-005.
-See `STATE.md` and `docs/evidence/SPEC-001.md`.
+**Status: v0.0.1 (SPEC-001, replay-only) release candidate on branch
+`spec-001/foundation`, awaiting owner approval; not released.** MoTeC LD/LDX
+import, durable local storage (safe for concurrent processes) and
+deterministic replay work on Linux and Windows (CI) and have been checked
+against the owner's real recordings on Linux. There is no server or dashboard
+yet (SPEC-002). Native Assetto Corsa EVO integration is **not** verified; it is
+deferred to SPEC-005. See `STATE.md`, `ARCHITECTURE.md` (implementation
+status) and `docs/evidence/SPEC-001.md`.
 
 ## Build and try (synthetic data)
 
@@ -34,13 +37,14 @@ recordings outside the repository; never commit them.
 | Current state and history | `STATE.md`, `HISTORY.md` |
 | Specifications and ADRs | `docs/specifications/`, `docs/adr/` |
 | CLI reference | `docs/CLI.md` |
-| Schema / storage | `docs/SCHEMA.md`, `docs/STORAGE.md` |
+| Schema / storage (incl. concurrency) / replay | `docs/SCHEMA.md`, `docs/STORAGE.md`, `docs/REPLAY.md` |
 | MoTeC LD notes and cross-check | `docs/formats/MOTEC-LD.md` |
 | Owner data inventory | `docs/data/MOTEC-INVENTORY.md` |
 | AC EVO ABI status | `docs/ACEVO-ABI.md` |
 | Dependencies and licenses | `docs/DEPENDENCIES.md` |
 | Evidence and gate table | `docs/evidence/SPEC-001.md` |
 | Spec reconciliation decisions | `docs/RECONCILIATION.md` |
+| Constraints for SPEC-002/003 (not implemented) | `docs/SPEC-002-003-CONSTRAINTS.md` |
 | Agent rules | `AGENTS.md`, `CLAUDE.md`, `prompts/` |
 
 ## Workspace

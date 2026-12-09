@@ -18,6 +18,53 @@ If stdout is closed early (e.g. `| head`), `simtel` exits quietly with 0.
 `--store DIR`, else `$SIMTEL_STORE`, else the platform data directory (see
 `docs/STORAGE.md`).
 
+## Store concurrency
+
+One store can be used by several `simtel` processes (and later the SPEC-002
+server) at the same time. See `docs/STORAGE.md` for the full semantics.
+
+* **Write commands** (`import`, and `doctor`, which runs recovery) take an
+  exclusive lock on `<store>/store.lock` for the duration of each write
+  operation. A second writer waits up to `--lock-timeout SECONDS` (default
+  30, `0`..`3600`) and then fails with exit code 2 and
+  `store is locked by another writer`.
+* **Read commands** (`list`, `inspect <session>`, `verify`, `export`,
+  `replay`) open the store read-only. They never take the lock, never
+  modify the store and see committed sessions only. `list` on a store that
+  does not exist prints an empty list and creates nothing.
+* Two imports of the same file at the same time give one `imported` and one
+  `already_present`.
+* The store must be on a local file system. Network file systems are not
+  supported because their lock semantics vary.
+
+Test aid (not for normal use): `SIMTEL_DEBUG_PAUSE_AT=tmp|renamed[:MILLIS]`
+pauses `import` at the given point of the write protocol while holding the
+lock (default 60000 ms, at most 600000) and prints
+`simtel-debug: paused at …` to stderr. The multi-process tests use it to
+kill an importer at a known point.
+
+## Mapping rules (`--mapping`)
+
+`import` and `inspect FILE.ld` accept a JSON mapping table that maps source
+channels to canonical ids. A rule matches only when **both** the source
+channel name and the source unit are exactly equal. Rules that name an
+unknown canonical id are rejected. Mappings are `verified: false` unless the
+rule says otherwise; unverified mappings carry the `mapping-unverified`
+quality flag. The table version is stored with every mapped channel.
+
+```json
+{
+  "version": "owner-1",
+  "rules": [
+    { "id": "motec-speed", "source_name": "Synth Speed", "source_unit": "km/h",
+      "canonical_id": "vehicle.speed", "verified": false,
+      "note": "checked against one recording only" }
+  ]
+}
+```
+
+The built-in table (`builtin-0`) has no rules.
+
 ## Typical session
 
 ```sh
@@ -119,6 +166,8 @@ Options:
           
       --store <STORE>
           Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>
+          Seconds a write waits for another writer's store lock [default: 30]
       --simulator <SIMULATOR>
           Simulator name asserted by the user (never inferred)
       --simulator-build <SIMULATOR_BUILD>
@@ -234,10 +283,11 @@ Check environment and store health
 Usage: simtel doctor [OPTIONS]
 
 Options:
-      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
-      --deep           Verify every chunk of every session
-      --json           
-  -h, --help           Print help
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+      --deep                         Verify every chunk of every session
+      --json                         
+  -h, --help                         Print help
 ```
 
 ### `simtel synth-ld`
