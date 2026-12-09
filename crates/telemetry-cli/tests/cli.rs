@@ -1,7 +1,7 @@
 //! End-to-end tests of the `simtel` binary against synthetic fixtures only.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 const SMALL_SESSION: &str = "s-7a91e36555856997";
 
@@ -207,8 +207,8 @@ fn closed_stdout_is_not_a_panic() {
             "--max-print",
             "100000",
         ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     drop(child.stdout.take()); // close the read end before the child writes
