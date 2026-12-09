@@ -8,13 +8,38 @@
 //! <root>/tmp/                  in-progress writes; emptied on open
 //! ```
 //!
+//! <root>/store.lock           write lock (never deleted; content unused)
+//!
 //! Write protocol: data file written to `tmp/`, fsynced, renamed into
 //! `sessions/`, directory fsynced, then all catalog rows are inserted in one
 //! transaction. A crash at any point leaves either no trace (tmp files and
-//! uncatalogued data files are removed by [`Store::open`]) or a complete
-//! session. Catalogued sessions whose data file is missing or has the wrong
-//! size are reported as damaged; nothing is silently dropped or repaired.
-//! Imported originals are never touched.
+//! uncatalogued data files are removed by recovery) or a complete session.
+//! Catalogued sessions whose data file is missing or has the wrong size are
+//! reported as damaged; nothing is silently dropped or repaired. Imported
+//! originals are never touched.
+//!
+//! # Concurrency
+//!
+//! * **One writer at a time per store**, across threads and processes. Every
+//!   operation that creates, renames or deletes store files or writes the
+//!   catalog (schema initialisation, recovery, `insert_session`) holds the
+//!   exclusive OS file lock on `store.lock` for its whole duration
+//!   (`flock` on Unix, `LockFileEx` on Windows, via `std::fs::File::lock`).
+//!   The lock is per operation, not per handle, so a long-running server and
+//!   a CLI import can share a store; they are serialized. A writer that cannot
+//!   get the lock within [`StoreOptions::lock_timeout`] fails with
+//!   [`StoreError::Locked`]. The OS releases the lock if a process dies.
+//! * Because recovery only runs under the lock, every tmp file and every
+//!   uncatalogued data file it sees belongs to an import that is no longer
+//!   running, so deleting it is safe.
+//! * **Readers** ([`Store::open_read_only`]) take no lock and never modify
+//!   anything. They use a read-only SQLite connection (WAL snapshot
+//!   isolation) and only see committed sessions, whose data files always
+//!   exist (rename happens before commit; nothing deletes catalogued files).
+//! * Duplicate imports are detected under the lock, so two concurrent imports
+//!   of the same file yield one `Imported` and one `AlreadyPresent`.
+//! * Requires a local file system with working advisory locks (not network
+//!   shares).
 
 pub mod chunk;
 
@@ -53,6 +78,14 @@ pub enum StoreError {
         needed: u64,
         available: u64,
     },
+    /// Another writer held the store lock for longer than the timeout.
+    Locked {
+        waited_ms: u64,
+    },
+    /// Write attempted through a read-only handle.
+    ReadOnly,
+    /// No store (catalog) exists at this path.
+    NoStore(PathBuf),
     /// Injected fault (tests only).
     Fault(&'static str),
 }
@@ -72,6 +105,12 @@ impl fmt::Display for StoreError {
                 f,
                 "insufficient disk space: need {needed} bytes, {available} available"
             ),
+            StoreError::Locked { waited_ms } => write!(
+                f,
+                "store is locked by another writer (waited {waited_ms} ms); try again later"
+            ),
+            StoreError::ReadOnly => f.write_str("store was opened read-only"),
+            StoreError::NoStore(p) => write!(f, "no store at {}", p.display()),
             StoreError::Fault(p) => write!(f, "injected fault at {p}"),
         }
     }
@@ -109,6 +148,38 @@ pub enum FaultPoint {
     BeforeCommit,
 }
 
+/// Points at which a test hook observes `insert_session` (synchronization
+/// for deterministic concurrency tests; never used in production).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncPoint {
+    /// Temporary data file fully written, not yet renamed.
+    TmpWritten,
+    /// Data file renamed into `sessions/`, catalog not yet committed.
+    Renamed,
+}
+
+/// Test-only callback invoked at each [`SyncPoint`].
+#[derive(Clone, Default)]
+pub struct SyncHook(pub Option<std::sync::Arc<dyn Fn(SyncPoint) + Send + Sync>>);
+
+impl fmt::Debug for SyncHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "SyncHook(set)"
+        } else {
+            "SyncHook(none)"
+        })
+    }
+}
+
+impl SyncHook {
+    fn fire(&self, p: SyncPoint) {
+        if let Some(h) = &self.0 {
+            h(p);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StoreOptions {
     /// Samples per chunk.
@@ -116,8 +187,12 @@ pub struct StoreOptions {
     pub zstd_level: i32,
     /// Refuse imports that would leave less than this many bytes free.
     pub min_free_bytes: u64,
+    /// Maximum time a writer waits for the store write lock.
+    pub lock_timeout: std::time::Duration,
     #[doc(hidden)]
     pub fault: Option<FaultPoint>,
+    #[doc(hidden)]
+    pub hook: SyncHook,
 }
 
 impl Default for StoreOptions {
@@ -126,7 +201,9 @@ impl Default for StoreOptions {
             chunk_samples: 65_536,
             zstd_level: 3,
             min_free_bytes: 1 << 30,
+            lock_timeout: std::time::Duration::from_secs(30),
             fault: None,
+            hook: SyncHook::default(),
         }
     }
 }
@@ -227,6 +304,49 @@ pub struct Store {
     root: PathBuf,
     conn: Connection,
     opts: StoreOptions,
+    read_only: bool,
+}
+
+/// Held exclusive write lock; released when dropped (file closed).
+#[derive(Debug)]
+struct WriteLock {
+    _file: File,
+}
+
+fn acquire_write_lock(root: &Path, timeout: std::time::Duration) -> Result<WriteLock> {
+    use std::time::{Duration, Instant};
+    let path = root.join("store.lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(io(format!("open {}", path.display())))?;
+    let start = Instant::now();
+    let mut backoff = Duration::from_millis(2);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(WriteLock { _file: file }),
+            Err(fs::TryLockError::WouldBlock) => {
+                let waited = start.elapsed();
+                if waited >= timeout {
+                    return Err(StoreError::Locked {
+                        waited_ms: waited.as_millis() as u64,
+                    });
+                }
+                // Sleep (no busy waiting), bounded by the remaining time.
+                std::thread::sleep(backoff.min(timeout - waited));
+                backoff = (backoff * 2).min(Duration::from_millis(100));
+            }
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(StoreError::Io {
+                    context: format!("lock {}", path.display()),
+                    source: e,
+                });
+            }
+        }
+    }
 }
 
 fn now_unix() -> i64 {
@@ -282,14 +402,18 @@ fn sync_dir(dir: &Path) -> Result<()> {
 
 impl Store {
     /// Open (or create) a store and reconcile interrupted writes.
+    ///
+    /// Takes the write lock (see module docs) for initialisation and recovery
+    /// only; the returned handle does not hold it.
     pub fn open(root: &Path, opts: StoreOptions) -> Result<(Store, ReconcileReport)> {
         fs::create_dir_all(root.join("sessions")).map_err(io("create store directory"))?;
         fs::create_dir_all(root.join("tmp")).map_err(io("create tmp directory"))?;
+        let lock = acquire_write_lock(root, opts.lock_timeout)?;
         let conn = Connection::open(root.join("catalog.sqlite"))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS sessions(
@@ -355,9 +479,52 @@ impl Store {
             root: root.to_path_buf(),
             conn,
             opts,
+            read_only: false,
         };
-        let report = store.reconcile()?;
+        let report = store.reconcile(&lock)?;
+        drop(lock);
         Ok((store, report))
+    }
+
+    /// Open an existing store for reading only. Takes no lock, performs no
+    /// recovery and never modifies files or the catalog, so it is safe while
+    /// other processes import. Sees committed sessions only.
+    pub fn open_read_only(root: &Path, opts: StoreOptions) -> Result<Store> {
+        let db = root.join("catalog.sqlite");
+        if !db.is_file() {
+            return Err(StoreError::NoStore(root.to_path_buf()));
+        }
+        let conn = Connection::open_with_flags(
+            &db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let v: Option<String> = conn
+            .query_row(
+                "SELECT value FROM store_meta WHERE key='catalog_version'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match v {
+            Some(v) if v == CATALOG_VERSION.to_string() => {}
+            Some(v) => {
+                return Err(StoreError::Incompatible(format!(
+                    "catalog version {v}, this build supports {CATALOG_VERSION}"
+                )));
+            }
+            None => return Err(StoreError::NoStore(root.to_path_buf())),
+        }
+        Ok(Store {
+            root: root.to_path_buf(),
+            conn,
+            opts,
+            read_only: true,
+        })
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     pub fn root(&self) -> &Path {
@@ -368,7 +535,9 @@ impl Store {
         self.root.join("sessions").join(file)
     }
 
-    fn reconcile(&self) -> Result<ReconcileReport> {
+    /// Recovery. Requires the write lock (enforced by the parameter): with it
+    /// held, no import is in progress, so leftovers are stale.
+    fn reconcile(&self, _lock: &WriteLock) -> Result<ReconcileReport> {
         let mut rep = ReconcileReport::default();
         for e in fs::read_dir(self.root.join("tmp")).map_err(io("read tmp"))? {
             let e = e.map_err(io("read tmp entry"))?;
@@ -420,13 +589,21 @@ impl Store {
     }
 
     /// Store a session. Idempotent on the primary source file hash.
+    ///
+    /// Holds the write lock for the whole operation; stale leftovers of
+    /// crashed imports are cleaned up first (safe under the lock).
     pub fn insert_session(&mut self, session: &Session) -> Result<InsertOutcome> {
+        if self.read_only {
+            return Err(StoreError::ReadOnly);
+        }
         let meta = &session.meta;
         let src_sha = meta
             .source
             .primary_sha256()
             .ok_or_else(|| StoreError::Incompatible("session has no primary source file".into()))?
             .to_string();
+        let lock = acquire_write_lock(&self.root, self.opts.lock_timeout)?;
+        self.reconcile(&lock)?;
         if let Some(id) = self
             .conn
             .query_row(
@@ -475,9 +652,11 @@ impl Store {
                 return Err(e);
             }
         };
+        self.opts.hook.fire(SyncPoint::TmpWritten);
         let final_path = self.data_path(&file_name);
         fs::rename(&tmp, &final_path).map_err(io("rename data file into place"))?;
         sync_dir(&self.root.join("sessions"))?;
+        self.opts.hook.fire(SyncPoint::Renamed);
         if self.opts.fault == Some(FaultPoint::AfterRename) {
             return Err(StoreError::Fault("after-rename"));
         }
@@ -555,6 +734,7 @@ impl Store {
             return Err(StoreError::Fault("before-commit"));
         }
         tx.commit()?;
+        drop(lock);
         Ok(InsertOutcome::Imported(id))
     }
 

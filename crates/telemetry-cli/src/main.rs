@@ -53,6 +53,18 @@ struct StoreArg {
     /// Store directory [env: SIMTEL_STORE; default: platform data dir]
     #[arg(long)]
     store: Option<PathBuf>,
+    /// Seconds a write waits for another writer's store lock
+    #[arg(long, default_value_t = 30.0, value_parser = parse_lock_timeout)]
+    lock_timeout: f64,
+}
+
+fn parse_lock_timeout(s: &str) -> Result<f64, String> {
+    let v: f64 = s.parse().map_err(|_| format!("{s:?} is not a number"))?;
+    if v.is_finite() && (0.0..=3600.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err("must be between 0 and 3600 seconds".into())
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -272,9 +284,48 @@ fn default_store() -> PathBuf {
     PathBuf::from("simtel-store")
 }
 
+fn store_options(a: &StoreArg) -> StoreOptions {
+    StoreOptions {
+        lock_timeout: std::time::Duration::from_secs_f64(a.lock_timeout),
+        hook: debug_pause_hook(),
+        ..StoreOptions::default()
+    }
+}
+
+/// Test aid for multi-process concurrency tests: with
+/// `SIMTEL_DEBUG_PAUSE_AT=tmp|renamed[:MILLIS]` an import announces the sync
+/// point on stderr and sleeps there (default 60 s) while holding the store
+/// write lock. Has no other effect.
+fn debug_pause_hook() -> telemetry_storage::SyncHook {
+    use telemetry_storage::{SyncHook, SyncPoint};
+    let Ok(v) = std::env::var("SIMTEL_DEBUG_PAUSE_AT") else {
+        return SyncHook::default();
+    };
+    let (point, ms) = v.split_once(':').unwrap_or((v.as_str(), "60000"));
+    let point = match point {
+        "tmp" => SyncPoint::TmpWritten,
+        "renamed" => SyncPoint::Renamed,
+        _ => return SyncHook::default(),
+    };
+    let ms: u64 = ms.parse().unwrap_or(60_000).min(600_000);
+    SyncHook(Some(std::sync::Arc::new(move |p| {
+        if p == point {
+            eprintln!("simtel-debug: paused at {p:?}");
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    })))
+}
+
+/// Read-only handle: no lock, no recovery, never modifies the store.
+fn open_store_ro(a: &StoreArg) -> CliResult<Store> {
+    let root = a.store.clone().unwrap_or_else(default_store);
+    Store::open_read_only(&root, store_options(a)).map_err(|e| e.to_string())
+}
+
+/// Read-write handle (runs recovery under the store write lock).
 fn open_store(a: &StoreArg) -> CliResult<Store> {
     let root = a.store.clone().unwrap_or_else(default_store);
-    let (st, rep) = Store::open(&root, StoreOptions::default()).map_err(|e| e.to_string())?;
+    let (st, rep) = Store::open(&root, store_options(a)).map_err(|e| e.to_string())?;
     if !rep.is_clean() {
         eprintln!(
             "store reconciliation: removed {} tmp file(s), {} orphan data file(s); damaged sessions: {:?}",
@@ -617,7 +668,7 @@ fn cmd_inspect(
     mapping: &Option<PathBuf>,
 ) -> CliResult<()> {
     let session: Session = if let Some(id) = SessionId::parse(target) {
-        let st = open_store(store)?;
+        let st = open_store_ro(store)?;
         st.load(&id).map_err(|e| e.to_string())?
     } else {
         let opts = ImportOptions {
@@ -659,8 +710,13 @@ fn cmd_inspect(
 }
 
 fn cmd_list(store: &StoreArg, json_out: bool) -> CliResult<()> {
-    let st = open_store(store)?;
-    let l = st.list().map_err(|e| e.to_string())?;
+    let root = store.store.clone().unwrap_or_else(default_store);
+    let l = match Store::open_read_only(&root, store_options(store)) {
+        Ok(st) => st.list().map_err(|e| e.to_string())?,
+        // Nothing imported yet: an empty list, not an error.
+        Err(telemetry_storage::StoreError::NoStore(_)) => Vec::new(),
+        Err(e) => return Err(e.to_string()),
+    };
     if json_out {
         outln!("{}", serde_json::to_string_pretty(&l).unwrap_or_default());
         return Ok(());
@@ -731,7 +787,7 @@ fn parse_at(spec: &str) -> CliResult<ScheduledControl> {
 
 fn cmd_replay(a: ReplayArgs) -> CliResult<()> {
     let id = parse_session(&a.session)?;
-    let st = open_store(&a.store)?;
+    let st = open_store_ro(&a.store)?;
     let t_load = Instant::now();
     let session = Arc::new(st.load(&id).map_err(|e| e.to_string())?);
     let load_ms = t_load.elapsed().as_millis();
@@ -925,7 +981,7 @@ fn cmd_doctor(store: &StoreArg, deep: bool, json_out: bool) -> CliResult<bool> {
                 .unwrap_or(0)
         ),
     );
-    match Store::open(&root, StoreOptions::default()) {
+    match Store::open(&root, store_options(store)) {
         Err(e) => {
             ok &= add("store-open", false, format!("{}: {e}", root.display()));
         }
@@ -1220,7 +1276,7 @@ fn run() -> CliResult<bool> {
         } => cmd_inspect(&target, &store, json, show_personal, stats, &mapping)?,
         Cmd::List { store, json } => cmd_list(&store, json)?,
         Cmd::Verify { session, store } => {
-            let st = open_store(&store)?;
+            let st = open_store_ro(&store)?;
             let v = st
                 .verify(&parse_session(&session)?)
                 .map_err(|e| e.to_string())?;
@@ -1233,7 +1289,7 @@ fn run() -> CliResult<bool> {
             include_personal,
             store,
         } => {
-            let st = open_store(&store)?;
+            let st = open_store_ro(&store)?;
             let m = st
                 .export(&parse_session(&session)?, &out, include_personal)
                 .map_err(|e| e.to_string())?;
