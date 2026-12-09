@@ -53,6 +53,13 @@ struct StoreArg {
     /// Store directory [env: SIMTEL_STORE; default: platform data dir]
     #[arg(long)]
     store: Option<PathBuf>,
+}
+
+/// Store argument of commands that write to the store.
+#[derive(Args, Debug, Clone)]
+struct WriteStoreArg {
+    #[command(flatten)]
+    store: StoreArg,
     /// Seconds a write waits for another writer's store lock
     #[arg(long, default_value_t = 30.0, value_parser = parse_lock_timeout)]
     lock_timeout: f64,
@@ -145,7 +152,7 @@ enum Cmd {
     /// Check environment and store health
     Doctor {
         #[command(flatten)]
-        store: StoreArg,
+        store: WriteStoreArg,
         /// Verify every chunk of every session
         #[arg(long)]
         deep: bool,
@@ -197,7 +204,7 @@ struct ImportArgs {
     #[arg(long)]
     no_ldx: bool,
     #[command(flatten)]
-    store: StoreArg,
+    store: WriteStoreArg,
     /// Simulator name asserted by the user (never inferred)
     #[arg(long)]
     simulator: Option<String>,
@@ -284,7 +291,7 @@ fn default_store() -> PathBuf {
     PathBuf::from("simtel-store")
 }
 
-fn store_options(a: &StoreArg) -> StoreOptions {
+fn store_options(a: &WriteStoreArg) -> StoreOptions {
     StoreOptions {
         lock_timeout: std::time::Duration::from_secs_f64(a.lock_timeout),
         hook: debug_pause_hook(),
@@ -316,16 +323,8 @@ fn debug_pause_hook() -> telemetry_storage::SyncHook {
     })))
 }
 
-/// Read-only handle: no lock, no recovery, never modifies the store.
-fn open_store_ro(a: &StoreArg) -> CliResult<Store> {
-    let root = a.store.clone().unwrap_or_else(default_store);
-    Store::open_read_only(&root, store_options(a)).map_err(|e| e.to_string())
-}
-
-/// Read-write handle (runs recovery under the store write lock).
-fn open_store(a: &StoreArg) -> CliResult<Store> {
-    let root = a.store.clone().unwrap_or_else(default_store);
-    let (st, rep) = Store::open(&root, store_options(a)).map_err(|e| e.to_string())?;
+/// Recovery is never silent: report what was removed or found damaged.
+fn report_recovery(rep: &telemetry_storage::ReconcileReport) {
     if !rep.is_clean() {
         eprintln!(
             "store reconciliation: removed {} tmp file(s), {} orphan data file(s); damaged sessions: {:?}",
@@ -334,6 +333,19 @@ fn open_store(a: &StoreArg) -> CliResult<Store> {
             rep.damaged_sessions
         );
     }
+}
+
+/// Read-only handle: no lock, no recovery, never modifies the store.
+fn open_store_ro(a: &StoreArg) -> CliResult<Store> {
+    let root = a.store.clone().unwrap_or_else(default_store);
+    Store::open_read_only(&root, StoreOptions::default()).map_err(|e| e.to_string())
+}
+
+/// Read-write handle (runs recovery under the store write lock).
+fn open_store(a: &WriteStoreArg) -> CliResult<Store> {
+    let root = a.store.store.clone().unwrap_or_else(default_store);
+    let (st, rep) = Store::open(&root, store_options(a)).map_err(|e| e.to_string())?;
+    report_recovery(&rep);
     Ok(st)
 }
 
@@ -434,6 +446,10 @@ fn cmd_import(a: ImportArgs) -> CliResult<()> {
     let mut st = open_store(&a.store)?;
     let t = Instant::now();
     let out = st.insert_session(&session).map_err(|e| e.to_string())?;
+    // Damaged sessions were already reported when the store was opened.
+    let mut rec = st.take_recovery_report();
+    rec.damaged_sessions.clear();
+    report_recovery(&rec);
     let m = &session.meta;
     let report = json!({
         "outcome": match &out { InsertOutcome::Imported(_) => "imported", InsertOutcome::AlreadyPresent(_) => "already_present" },
@@ -711,7 +727,7 @@ fn cmd_inspect(
 
 fn cmd_list(store: &StoreArg, json_out: bool) -> CliResult<()> {
     let root = store.store.clone().unwrap_or_else(default_store);
-    let l = match Store::open_read_only(&root, store_options(store)) {
+    let l = match Store::open_read_only(&root, StoreOptions::default()) {
         Ok(st) => st.list().map_err(|e| e.to_string())?,
         // Nothing imported yet: an empty list, not an error.
         Err(telemetry_storage::StoreError::NoStore(_)) => Vec::new(),
@@ -959,8 +975,8 @@ fn cmd_replay(a: ReplayArgs) -> CliResult<()> {
     Ok(())
 }
 
-fn cmd_doctor(store: &StoreArg, deep: bool, json_out: bool) -> CliResult<bool> {
-    let root = store.store.clone().unwrap_or_else(default_store);
+fn cmd_doctor(store: &WriteStoreArg, deep: bool, json_out: bool) -> CliResult<bool> {
+    let root = store.store.store.clone().unwrap_or_else(default_store);
     let mut ok = true;
     let mut checks = Vec::new();
     let mut add = |name: &str, pass: bool, detail: String| {

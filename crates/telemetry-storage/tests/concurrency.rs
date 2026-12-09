@@ -351,6 +351,10 @@ fn long_lived_handle_recovers_abandoned_import() {
     };
     assert!(server.verify(&id).unwrap().ok());
     assert!(server.damaged().unwrap().is_empty());
+    // The clean-up is reported, not silent.
+    let rep = server.take_recovery_report();
+    assert_eq!(rep.removed_orphan_data_files, vec![format!("{id}.stdata")]);
+    assert!(server.take_recovery_report().is_clean());
 }
 
 #[test]

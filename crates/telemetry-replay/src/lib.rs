@@ -21,7 +21,7 @@
 //! * Accepted controls are applied in FIFO order between output events.
 //!   While the engine is blocked on a full output queue it does not take
 //!   further controls, so the engine's own pending list is bounded by the
-//!   capacity as well.
+//!   capacity plus the scripted controls that are due.
 //! * **Cancel bypasses the queue**: [`ReplayController::cancel`] sets a flag
 //!   and wakes the engine; it never blocks and never fails, even when the
 //!   control and output queues are saturated. It takes priority: controls
@@ -30,7 +30,11 @@
 //! * [`ReplayHandle::shutdown`] and `Drop` cancel and then drain the output
 //!   until the engine thread has exited, so they cannot deadlock.
 //! * Determinism: with a virtual clock the event sequence depends only on
-//!   the configuration and the order of accepted controls.
+//!   the configuration, including scripted controls. A control sent through
+//!   the controller takes effect where the engine picks it up, which depends
+//!   on thread timing; it is deterministic only while the engine waits for
+//!   controls (paused, or blocked on an empty control queue). The order of
+//!   accepted controls is always preserved.
 //! * Fault injection: synthetic gaps per channel and disconnects, which emit
 //!   explicit `Gap`/`Disconnected` events and a fresh `Header` on reconnect.
 //!

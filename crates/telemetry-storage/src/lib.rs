@@ -5,10 +5,9 @@
 //! ```text
 //! <root>/catalog.sqlite        SQLite (WAL): sessions, channels, chunks, laps
 //! <root>/sessions/<id>.stdata  immutable chunk file per session (see `chunk`)
-//! <root>/tmp/                  in-progress writes; emptied on open
+//! <root>/tmp/                  in-progress writes; stale ones removed by recovery
+//! <root>/store.lock            writer lock (never deleted; content unused)
 //! ```
-//!
-//! <root>/store.lock           write lock (never deleted; content unused)
 //!
 //! Write protocol: data file written to `tmp/`, fsynced, renamed into
 //! `sessions/`, directory fsynced, then all catalog rows are inserted in one
@@ -24,7 +23,8 @@
 //!   operation that creates, renames or deletes store files or writes the
 //!   catalog (schema initialisation, recovery, `insert_session`) holds the
 //!   exclusive OS file lock on `store.lock` for its whole duration
-//!   (`flock` on Unix, `LockFileEx` on Windows, via `std::fs::File::lock`).
+//!   (`flock` on Unix, `LockFileEx` on Windows, via `std::fs::File::try_lock`
+//!   polled with bounded back-off).
 //!   The lock is per operation, not per handle, so a long-running server and
 //!   a CLI import can share a store; they are serialized. A writer that cannot
 //!   get the lock within [`StoreOptions::lock_timeout`] fails with
@@ -208,7 +208,8 @@ impl Default for StoreOptions {
     }
 }
 
-/// What [`Store::open`] found and fixed.
+/// What recovery found and fixed ([`Store::open`], and before every import;
+/// see [`Store::take_recovery_report`]).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReconcileReport {
     pub removed_tmp_files: Vec<String>,
@@ -305,6 +306,9 @@ pub struct Store {
     conn: Connection,
     opts: StoreOptions,
     read_only: bool,
+    /// Recovery done by `insert_session` since the last
+    /// [`Store::take_recovery_report`].
+    recovered: ReconcileReport,
 }
 
 /// Held exclusive write lock; released when dropped (file closed).
@@ -480,6 +484,7 @@ impl Store {
             conn,
             opts,
             read_only: false,
+            recovered: ReconcileReport::default(),
         };
         let report = store.reconcile(&lock)?;
         drop(lock);
@@ -520,11 +525,21 @@ impl Store {
             conn,
             opts,
             read_only: true,
+            recovered: ReconcileReport::default(),
         })
     }
 
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Returns and clears what recovery removed during `insert_session`
+    /// calls on this handle (a long-lived handle cleans up after imports
+    /// that crashed in other processes). `damaged_sessions` is the state at
+    /// the most recent recovery. Nothing is removed without being reported
+    /// here or in the report of [`Store::open`].
+    pub fn take_recovery_report(&mut self) -> ReconcileReport {
+        std::mem::take(&mut self.recovered)
     }
 
     pub fn root(&self) -> &Path {
@@ -603,7 +618,14 @@ impl Store {
             .ok_or_else(|| StoreError::Incompatible("session has no primary source file".into()))?
             .to_string();
         let lock = acquire_write_lock(&self.root, self.opts.lock_timeout)?;
-        self.reconcile(&lock)?;
+        let rep = self.reconcile(&lock)?;
+        self.recovered
+            .removed_tmp_files
+            .extend(rep.removed_tmp_files);
+        self.recovered
+            .removed_orphan_data_files
+            .extend(rep.removed_orphan_data_files);
+        self.recovered.damaged_sessions = rep.damaged_sessions;
         if let Some(id) = self
             .conn
             .query_row(
