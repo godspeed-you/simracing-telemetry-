@@ -10,4 +10,4 @@ Proposed scope; no dates promised. Linux-first, native rig verification deferred
 | v0.1.0 | Real ACE live integration at rig | SPEC-005 all native gates passed |
 | v0.2+ | Setup A/B validation, longitudinal coaching, additional adapters | New specs after evidence |
 
-Pre-releases may be tagged only with clear replay-only status and passed applicable gates. No v0.1.0 until real game and tablet tests pass. Windows CI compilation is not native AC Evo validation. No requirement to complete all milestones during absence. Start with SPEC-001 only. Existing repository license decision belongs to owner; do not introduce a license unilaterally.
+Pre-releases may be tagged only with clear replay-only status and passed applicable gates. No v0.1.0 until real game and tablet tests pass. Windows CI compilation is not native AC Evo validation. No requirement to complete all milestones during absence. Start with SPEC-001 only. Project license: Apache-2.0 (owner decision at bootstrap, see `docs/RECONCILIATION.md`).

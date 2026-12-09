@@ -1,2 +1,56 @@
-# Sim racing telemetry — specification bootstrap
-Working title; owner chooses final name and license. Extract contents into repository root, review, commit, and run Claude Code with `prompts/IMPLEMENT-001.md`. These files are a proposed baseline, not software. See `ROADMAP.md` and `STATE.md`. Copy recordings separately into an ignored directory or reference absolute external path; no data is bundled. Start with SPEC-001 only.
+# Simracing Telemetry (working title)
+
+Local-first, source-independent sim-racing telemetry: import, store, inspect and
+replay recordings, with a live dashboard and coaching to follow. No cloud
+service, account or external API is required. License: **Apache-2.0** (see
+`LICENSE`).
+
+**Status: v0.0.1 / SPEC-001 in progress on branch `spec-001/foundation`, not
+released.** MoTeC LD/LDX import, durable local storage and deterministic replay
+work on Linux and have been checked against the owner's real recordings. Native
+Assetto Corsa EVO integration is **not** verified; it is deferred to SPEC-005.
+See `STATE.md` and `docs/evidence/SPEC-001.md`.
+
+## Build and try (synthetic data)
+
+```sh
+cargo build --release -p telemetry-cli          # Rust 1.94.0 via rust-toolchain.toml
+B=target/release/simtel; S=$(mktemp -d)
+$B synth-ld --out $S/demo.ld                    # deterministic SYNTHETIC fixture
+$B import $S/demo.ld --store $S/store
+$B inspect s-7a91e36555856997 --store $S/store
+$B replay  s-7a91e36555856997 --store $S/store --speed 10
+```
+
+With your own MoTeC export: `simtel inventory /path/to/MoTec.7z`, then
+`simtel extract … --dest /outside/the/repo` and `simtel import file.ld`. Keep
+recordings outside the repository; never commit them.
+
+## Documents
+
+| Topic | File |
+|---|---|
+| Product, architecture, telemetry contract, roadmap | `PRODUCT.md`, `ARCHITECTURE.md`, `TELEMETRY.md`, `ROADMAP.md` |
+| Current state and history | `STATE.md`, `HISTORY.md` |
+| Specifications and ADRs | `docs/specifications/`, `docs/adr/` |
+| CLI reference | `docs/CLI.md` |
+| Schema / storage | `docs/SCHEMA.md`, `docs/STORAGE.md` |
+| MoTeC LD notes and cross-check | `docs/formats/MOTEC-LD.md` |
+| Owner data inventory | `docs/data/MOTEC-INVENTORY.md` |
+| AC EVO ABI status | `docs/ACEVO-ABI.md` |
+| Dependencies and licenses | `docs/DEPENDENCIES.md` |
+| Evidence and gate table | `docs/evidence/SPEC-001.md` |
+| Spec reconciliation decisions | `docs/RECONCILIATION.md` |
+| Agent rules | `AGENTS.md`, `CLAUDE.md`, `prompts/` |
+
+## Workspace
+
+| Crate | Role |
+|---|---|
+| `telemetry-core` | units, channel/sample/session model, source contract, capability report |
+| `telemetry-motec` | LD/LDX reader and importer, synthetic fixture generator |
+| `telemetry-storage` | SQLite catalog + checksummed zstd chunk files |
+| `telemetry-replay` | deterministic replay engine (virtual/real clock) |
+| `telemetry-inventory` | safe archive/directory inventory and extraction |
+| `telemetry-acevo` | raw shared-memory recorder contract (ABI unverified) |
+| `telemetry-cli` | `simtel` executable |
