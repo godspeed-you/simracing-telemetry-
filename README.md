@@ -1,1 +1,2 @@
-# simracing-telemetry-
+# Sim racing telemetry — specification bootstrap
+Working title; owner chooses final name and license. Extract contents into repository root, review, commit, and run Claude Code with `prompts/IMPLEMENT-001.md`. These files are a proposed baseline, not software. See `ROADMAP.md` and `STATE.md`. Copy recordings separately into an ignored directory or reference absolute external path; no data is bundled. Start with SPEC-001 only.

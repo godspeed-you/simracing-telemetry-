@@ -1,0 +1,2 @@
+# ADR-0001: Source-independent, local-first Rust platform
+Status: proposed. Rust core and server, browser client, source adapters. Replay and live share normalized contracts; Linux replay is first path. Alternatives: SIM Dashboard extensions (limited control), Python service (runtime packaging), native tablet app (extra platform). Tradeoffs: Rust/TS build complexity, explicit source mappings. No additional adapters until first works.

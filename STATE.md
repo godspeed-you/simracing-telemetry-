@@ -1,0 +1,3 @@
+# State
+2026-12-09 — specification bootstrap, no implementation or tests run.
+Active milestone: v0.0.1 / SPEC-001. Owner preparing repository and Linux host think3. Gaming PC unavailable for several days; native gate blocked until access. MoTeC archive available to owner; must copy separately to development host. Archive directory listing inspected in drafting environment: LD and LDX entries for BMW M4 GT3 Evo / Tourist, multiple other cars/layouts. Actual channel inventory and parsing not yet verified. RPY file available but format unvalidated and out of first-release scope. No license selected by this bundle.
