@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 use telemetry_core::channel::ChannelStatus;
-use telemetry_core::sample::{SampleValidity, Timestamps, Validity};
+use telemetry_core::sample::{RawValues, SampleValidity, Timestamps, Validity};
 use telemetry_core::session::{Attributed, Session};
 use telemetry_motec::synth::{SynthProfile, generate};
 use telemetry_motec::{ImportOptions, InputFile, import_ld};
@@ -51,6 +51,18 @@ fn session() -> Session {
     )
     .unwrap();
     s.meta.identity.driver = Some(Attributed::new("Private Person", "test"));
+    // Special float payloads must survive bit-for-bit.
+    let f = s
+        .channels
+        .iter_mut()
+        .find(|c| matches!(&c.raw, RawValues::F32(v) if v.len() >= 4))
+        .expect("synthetic fixture has an f32 channel");
+    if let RawValues::F32(v) = &mut f.raw {
+        v[0] = -0.0;
+        v[1] = f32::from_bits(0x7fc0_1234); // NaN with payload
+        v[2] = f32::INFINITY;
+        v[3] = f32::from_bits(1); // smallest subnormal
+    }
     // One channel with explicit timestamps and per-sample validity to cover
     // the irregular/live representation as well.
     let c = &mut s.channels[0];
