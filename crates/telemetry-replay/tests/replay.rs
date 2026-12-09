@@ -447,6 +447,42 @@ fn invalid_configuration_is_rejected() {
         }),
         ConfigError::InvalidBatch
     );
+    let bad_faults = [
+        Fault::Gap {
+            from_ns: 5,
+            to_ns: 5,
+            channels: None,
+        },
+        Fault::Gap {
+            from_ns: 9,
+            to_ns: 1,
+            channels: None,
+        },
+        Fault::Gap {
+            from_ns: 0,
+            to_ns: 1,
+            channels: Some(vec![]),
+        },
+        Fault::Gap {
+            from_ns: 0,
+            to_ns: 1,
+            channels: Some(vec![99]),
+        },
+        Fault::Disconnect {
+            at_ns: 0,
+            duration_ns: 0,
+        },
+    ];
+    for f in bad_faults {
+        assert_eq!(
+            e(ReplayConfig {
+                faults: vec![f.clone()],
+                ..cfg(Speed::Unpaced)
+            }),
+            ConfigError::InvalidFault(0),
+            "{f:?}"
+        );
+    }
     assert_eq!(Speed::parse("10x"), Some(Speed::Factor(10.0)));
     assert_eq!(Speed::parse("0.1"), Some(Speed::Factor(0.1)));
     assert_eq!(Speed::parse("unpaced"), Some(Speed::Unpaced));

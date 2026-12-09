@@ -138,6 +138,8 @@ pub enum ConfigError {
     InvalidRange,
     UnknownChannel(u32),
     NoChannels,
+    /// Fault at this index has an empty/inverted interval or bad channel.
+    InvalidFault(usize),
 }
 
 impl std::fmt::Display for ConfigError {
@@ -151,6 +153,10 @@ impl std::fmt::Display for ConfigError {
                 write!(f, "channel {c} does not exist or has no samples")
             }
             ConfigError::NoChannels => f.write_str("no channel with samples selected"),
+            ConfigError::InvalidFault(i) => write!(
+                f,
+                "fault #{i}: interval must be non-empty (from < to, duration > 0) and channels must exist"
+            ),
         }
     }
 }
@@ -797,6 +803,24 @@ fn validate(session: &Session, cfg: &ReplayConfig) -> Result<(Vec<u32>, i64, i64
     };
     if channels.is_empty() {
         return Err(ConfigError::NoChannels);
+    }
+    for (i, f) in cfg.faults.iter().enumerate() {
+        let ok = match f {
+            Fault::Gap {
+                from_ns,
+                to_ns,
+                channels,
+            } => {
+                from_ns < to_ns
+                    && channels.as_ref().is_none_or(|cs| {
+                        !cs.is_empty() && cs.iter().all(|&c| (c as usize) < session.channels.len())
+                    })
+            }
+            Fault::Disconnect { duration_ns, .. } => *duration_ns > 0,
+        };
+        if !ok {
+            return Err(ConfigError::InvalidFault(i));
+        }
     }
     let (start, end) = match cfg.range {
         Some((a, b)) if a <= b => (a, b),

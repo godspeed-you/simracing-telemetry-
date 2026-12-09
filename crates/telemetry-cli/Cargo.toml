@@ -1,6 +1,27 @@
 [package]
 name = "telemetry-cli"
+description = "simtel: command-line interface for import, inspection, storage and replay"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
+
+[[bin]]
+name = "simtel"
+path = "src/main.rs"
+
+[dependencies]
+telemetry-core.workspace = true
+telemetry-motec.workspace = true
+telemetry-inventory.workspace = true
+telemetry-storage.workspace = true
+telemetry-replay.workspace = true
+telemetry-acevo.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
