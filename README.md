@@ -7,7 +7,7 @@ service, account or external API is required. License: **Apache-2.0** (see
 
 **Status: v0.0.1 / SPEC-001 in progress on branch `spec-001/foundation`, not
 released.** MoTeC LD/LDX import, durable local storage and deterministic replay
-work on Linux and have been checked against the owner's real recordings. Native
+work on Linux and Windows (CI) and have been checked against the owner's real recordings on Linux. Native
 Assetto Corsa EVO integration is **not** verified; it is deferred to SPEC-005.
 See `STATE.md` and `docs/evidence/SPEC-001.md`.
 

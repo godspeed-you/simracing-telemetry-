@@ -21,17 +21,17 @@ Raw data, extracted recordings, stores and logs are kept outside the repository
 
 | Gate | Status | Evidence |
 |---|---|---|
-| F01 | **PARTIAL: Linux PASS, Windows CI BLOCKED** | Linux fmt, clippy `-D warnings` and 80 tests pass (below). The Windows CI workflow exists (`.github/workflows/ci.yml`) but **never ran**: pushing the branch failed with HTTP 403, because the available GitHub token has no write access to the repository. Local Windows evidence: `cargo clippy --target x86_64-pc-windows-gnu -D warnings` for core, motec, replay and inventory, exit 0 (type and lint check only, nothing executed). acevo (windows.rs, region.rs) was type-checked earlier in a scratch crate. storage, acevo and cli need a MinGW C toolchain (SQLite, zstd), which was not installed (privileged). |
+| F01 | **PASS** | Linux: fmt, clippy `-D warnings` and 80 tests pass locally and in CI. Windows CI (`windows-2025`): clippy `-D warnings` and 79 tests pass (80 minus 2 Unix-only tests plus 1 Windows-only test). Run `48358350403` on commit `4f59a57`, all three jobs green. The first run (`48355778423`) failed on Windows clippy: an unused `Stdio` import in a Unix-only test, fixed in `4f59a57`. |
 | F02 | **PASS** | Real non-empty BMW M4 GT3 Evo LD imported: SHA-256 `8f5e94f2…a474f`, 78 channels, 18,989,035 samples, 2,293.36 s, LDX parsed, 8 uncertain laps. Channel inventory and archive hashes: `docs/data/MOTEC-INVENTORY.md`. |
 | F03 | **PASS (cross-check status explicit)** | The known fixture matches hand-computed values. Real data: 66/66 files, 5,048 channels and 154,161,756 samples are bit-identical to i3rs-core 0.4.0 and motec-i2 0.2.0. Scope: f32 identity conversions only. **Comparison against MoTeC i2 itself remains open.** Details: `docs/formats/MOTEC-LD.md`. |
 | F04 | **PASS** | `tests/storage.rs` (round trip incl. special floats, duplicate import, interrupted writes at 3 fault points, stale tmp files, corruption, redacted export); `tests/ld_import.rs` (truncated file, malformed structures, 1,500-iteration mutation sweep, LDX problems, header-only recording, missing canonical channels). |
 | F05 | **PASS** | `tests/replay.rs`: 15 tests covering the virtual clock at 0.1x/1x/10x, pause/resume, seek, loop, gap, disconnect, cancel, no busy wait, backpressure and determinism. CLI: identical `trace_sha256` across separate processes (`tests/cli.rs`). Real data: two virtual-clock runs with gap and disconnect gave the same hash, `4cc81f40…4914`. |
 | F06 | **PASS** | 10x paced replay of the real 2,293 s BMW session: achieved 9.99995x, CPU 27% of one core, peak RSS 79.7 MiB, RSS flat (+144 KiB from second 1 to second 229), store 38 MiB on disk. Five unpaced loops: RSS flat at 94 MiB. |
-| F07 | **DEFERRED (real AC EVO) / Windows test BLOCKED** | ABI blocker documented in `docs/ACEVO-ABI.md`. The recorder contract and synthetic tests pass on Linux (5 integration tests and 2 unit tests). The Windows named-mapping test has not run, because CI is blocked (see F01). Real AC EVO is deferred to SPEC-005. |
+| F07 | **Windows synthetic PASS; real AC EVO DEFERRED** | ABI blocker documented in `docs/ACEVO-ABI.md`. The recorder contract and synthetic tests pass on Linux and Windows. `windows_named_mapping_roundtrip` (a real Windows named file mapping, recorded and verified) passed in CI run `48358350403`. Real AC EVO is deferred to SPEC-005. |
 | F08 | **PASS** | `docs/CLI.md`, this file, `docs/DEPENDENCIES.md`, `cargo deny check` ok. No recordings, archives, stores or personal metadata are tracked (check below). |
 
-**Release rule.** F01 is not fully met until the Windows CI job has run green.
-No tag or release was created.
+**Release rule.** F01–F06 and F08 pass; F07 is explicitly deferred for real
+AC EVO. No tag or release was created; that needs explicit owner approval.
 
 ## Commands and results
 
@@ -56,7 +56,17 @@ cargo test --workspace --locked                               exit 0
 | telemetry-cli (`tests/cli.rs`) | 6 |
 | **Total** | **80 passed, 0 failed, 0 ignored** |
 
-### Windows (local cross-check only, not CI)
+### CI (GitHub Actions, `.github/workflows/ci.yml`)
+
+| Run | Commit | linux | windows | cargo-deny |
+|---|---|---|---|---|
+| 48355778423 | `9a9338c` | success (80 tests) | **failure**: clippy, unused import `Stdio` in `tests/cli.rs` | success |
+| 48358350403 | `4f59a57` | success (80 tests + release CLI smoke) | success (clippy, 79 tests incl. `windows_named_mapping_roundtrip`; image windows-2025-vs2026 20261207) | success |
+
+The push initially failed over HTTPS (403, token without write access). The
+owner then switched `origin` to SSH, and the push succeeded.
+
+### Windows (local cross-check before CI)
 
 ```text
 cargo clippy --target x86_64-pc-windows-gnu --locked \
@@ -124,9 +134,5 @@ Recording file names (with dates and times) are not reproduced in the repository
 
 ## Not run / open
 
-* Linux and Windows CI: the push was rejected (HTTP 403, token without write
-  access). The owner must grant the token "Contents: write" and
-  "Workflows: write" on this repository, or push the branch themselves.
-* Windows execution of the named-mapping recorder test (CI).
 * MoTeC i2 comparison (proprietary tool, Windows).
 * Native AC EVO: all of SPEC-005.
