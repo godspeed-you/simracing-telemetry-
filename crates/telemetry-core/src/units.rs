@@ -26,6 +26,8 @@ pub enum Unit {
     /// Dimensionless ratio, nominally 0..1 for pedal inputs.
     Ratio,
     RevolutionsPerMinute,
+    Watt,
+    Joule,
     /// Discrete integer quantity (gear, counters).
     Integer,
     Boolean,
@@ -47,6 +49,8 @@ impl Unit {
             Unit::Litre => "L",
             Unit::Ratio => "ratio",
             Unit::RevolutionsPerMinute => "rpm",
+            Unit::Watt => "W",
+            Unit::Joule => "J",
             Unit::Integer => "integer",
             Unit::Boolean => "bool",
         }
@@ -92,7 +96,7 @@ pub struct UnitResolution {
 }
 
 /// Version identifier of [`UNIT_TABLE`]. Bump when entries change.
-pub const UNIT_TABLE_VERSION: &str = "units-1";
+pub const UNIT_TABLE_VERSION: &str = "units-2";
 
 const DEG: f64 = std::f64::consts::PI / 180.0;
 /// Standard gravity (CGPM 1901), used only for the literal "G" unit.
@@ -170,6 +174,12 @@ pub const UNIT_TABLE: &[(&str, Unit, f64, f64, Option<&str>)] = &[
     ("L", Unit::Litre, 1.0, 0.0, None),
     ("%", Unit::Ratio, 0.01, 0.0, None),
     ("rpm", Unit::RevolutionsPerMinute, 1.0, 0.0, None),
+    // units-2: seen in the owner's MoTeC exports (docs/data/MOTEC-INVENTORY.md).
+    ("1/min", Unit::RevolutionsPerMinute, 1.0, 0.0, None),
+    ("W", Unit::Watt, 1.0, 0.0, None),
+    ("kW", Unit::Watt, 1000.0, 0.0, None),
+    ("J", Unit::Joule, 1.0, 0.0, None),
+    ("kJ", Unit::Joule, 1000.0, 0.0, None),
 ];
 
 /// Resolve a source unit string. Matching is exact after trimming ASCII
@@ -203,11 +213,18 @@ mod tests {
         assert_eq!(pct.unit, Unit::Ratio);
         assert!((pct.to_si.apply(50.0) - 0.5).abs() < 1e-15);
         assert!(resolve_source_unit("bar").unwrap().caveat.is_some());
+        let kj = resolve_source_unit("kJ").unwrap();
+        assert_eq!(kj.unit, Unit::Joule);
+        assert_eq!(kj.to_si.apply(2.0), 2000.0);
+        assert_eq!(
+            resolve_source_unit("1/min").unwrap().unit,
+            Unit::RevolutionsPerMinute
+        );
     }
 
     #[test]
     fn unknown_or_ambiguous_units_are_not_guessed() {
-        for u in ["", "g", "KM/H", "kmh", "deg C", "unknown", "Volts"] {
+        for u in ["", "g", "KM/H", "kmh", "deg C", "unknown", "Volts", "..", "no", "w", "kj"] {
             assert!(resolve_source_unit(u).is_none(), "{u:?} must stay unknown");
         }
     }
