@@ -91,7 +91,7 @@ impl NamedMapping {
         let p = (self.base + offset) as *const u8;
         let mut i = 0;
         // Word-wise volatile reads where aligned, bytes otherwise.
-        while i < buf.len() && (p as usize + i) % 8 != 0 {
+        while i < buf.len() && !(p as usize + i).is_multiple_of(8) {
             // SAFETY: invariant 2: `offset + i < size`.
             buf[i] = unsafe { p.add(i).read_volatile() };
             i += 1;
