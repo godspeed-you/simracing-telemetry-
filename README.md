@@ -5,8 +5,9 @@ replay recordings, with a live dashboard and coaching to follow. No cloud
 service, account or external API is required. License: **Apache-2.0** (see
 `LICENSE`).
 
-**Status: v0.0.1 (SPEC-001, replay-only) release candidate on branch
-`spec-001/foundation`, awaiting owner approval; not released.** MoTeC LD/LDX
+**Status: v0.0.1 (SPEC-001) — replay-only pre-release.** Binaries for Linux
+and Windows x86_64 with checksums: GitHub release `v0.0.1`. Release notes and
+limitations: `docs/releases/v0.0.1.md`. MoTeC LD/LDX
 import, durable local storage (safe for concurrent processes) and
 deterministic replay work on Linux and Windows (CI) and have been checked
 against the owner's real recordings on Linux. There is no server or dashboard
@@ -43,6 +44,7 @@ recordings outside the repository; never commit them.
 | AC EVO ABI status | `docs/ACEVO-ABI.md` |
 | Dependencies and licenses | `docs/DEPENDENCIES.md` |
 | Evidence and gate table | `docs/evidence/SPEC-001.md` |
+| Release notes | `docs/releases/` |
 | Spec reconciliation decisions | `docs/RECONCILIATION.md` |
 | Constraints for SPEC-002/003 (not implemented) | `docs/SPEC-002-003-CONSTRAINTS.md` |
 | Agent rules | `AGENTS.md`, `CLAUDE.md`, `prompts/` |

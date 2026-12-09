@@ -1,7 +1,7 @@
 # State
-2026-12-09: SPEC-001 implemented on branch `spec-001/foundation`, and the independent review follow-up (CR-001 to CR-003) is done. The branch is a **replay-only v0.0.1 release candidate awaiting owner approval**. No tag, release or merge to main. SPEC-002 has not been started.
+2026-12-09: SPEC-001 is implemented, and the independent follow-up review accepted CR-001 to CR-003. The owner approved candidate `f59c5e1` (CI run 48367668302) for publication as the **replay-only pre-release v0.0.1**. It is released from `main` (merge of `spec-001/foundation`) under tag `v0.0.1`, with binaries for Linux and Windows x86_64, SHA-256 checksums and `docs/releases/v0.0.1.md` as release notes. SPEC-002 has not been started; it will be refined and approved separately.
 
-Active milestone: v0.0.1 / SPEC-001. Host: think3 (i7-6600U, 4 threads, 19 GiB RAM). Project license: Apache-2.0. The gaming PC is still unavailable, so the native gates remain blocked.
+Milestone: v0.0.1 / SPEC-001 complete (replay-only); next is SPEC-002 after separate approval. Host: think3 (i7-6600U, 4 threads, 19 GiB RAM). Project license: Apache-2.0. The gaming PC is still unavailable, so the native gates remain blocked.
 
 Verified on think3 and in CI (see `docs/evidence/SPEC-001.md`):
 - fmt, clippy `-D warnings` and 98 tests pass on Linux, and 97 on Windows CI. cargo-deny is clean.

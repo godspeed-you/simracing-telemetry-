@@ -1,5 +1,5 @@
 # SPEC-001 — Foundation & Data Acquisition (v0.0.1)
-Status: ready for implementation, native verification deferred.
+Status: implemented, independently reviewed and approved by the owner on 2026-12-09 for release as the replay-only pre-release v0.0.1. Native verification (F07 with real AC EVO) is deferred to SPEC-005. Evidence: `docs/evidence/SPEC-001.md`.
 
 ## Scope
 Build Linux-first executable and shared core, import actual LD/LDX, durable storage and deterministic replay. Prepare Windows recorder only if layout evidence is available; do not block Linux milestone on game access. No web frontend, reference engine or setup advice yet.

@@ -225,6 +225,33 @@ mapping format), and the SPEC-002/003 constraints from the real data (new
 corrected the storage and replay module docs: a misplaced code block, and a
 determinism statement that overstated what holds for controller-sent controls.
 
+## Release packaging (v0.0.1)
+
+The owner approved candidate `f59c5e1` (CI run `48367668302`) on 2026-12-09
+for publication as a replay-only pre-release, after the follow-up review
+accepted CR-001 to CR-003. Release-only additions after that approval change
+no product code. The changes are the `package` CI job, the
+`scripts/smoke-release.sh` and `scripts/third-party-licenses.py` scripts,
+the release notes and these documents.
+
+* The `package` job in `.github/workflows/ci.yml` runs only after the Linux,
+  Windows and cargo-deny jobs pass. It runs on native runners (ubuntu-24.04,
+  windows-2025) with a clean release build (no cache). It smoke-tests the exact
+  binary it packages (`scripts/smoke-release.sh`: version, concurrent import,
+  list, inspect, verify, export, doctor, deterministic replay), adds
+  `LICENSE`, `README.md`, the release notes and `THIRD-PARTY-LICENSES.txt`,
+  and records SHA-256 of the binary and the archive.
+* Locally on think3 the smoke script passed against the release build of this
+  code. Virtual-clock trace hash of the synthetic smoke replay:
+  `510476702e36413bd5d4d2a0f164cb571b79782df45b6c098f4804a8f0118834`
+  (it must be the same on both platforms).
+* The Linux binary needs glibc 2.34 or newer (highest symbol version of the
+  local build). The CI job prints the value for the released build.
+* The tag `v0.0.1`, the GitHub pre-release, `SHA256SUMS` and the download
+  verification follow the merge into `main` and a green CI run on the merge
+  commit. Their results are on the release page and in the release report.
+  This file is part of the tagged commit and cannot record them.
+
 ## Fixtures and hashes
 
 | Fixture | SHA-256 | Notes |
