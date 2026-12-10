@@ -37,3 +37,4 @@ web/dist/
 web/test-results/
 web/playwright-report/
 web/.vite/
+__pycache__/

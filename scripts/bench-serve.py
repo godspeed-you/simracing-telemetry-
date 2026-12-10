@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Stream benchmark for `simtel serve` (SPEC-002 §7; stdlib only, Linux).
+
+    python3 scripts/bench-serve.py --bin target/release/simtel --store STORE \
+        --session ID [--seconds 60] [--clients 3] [--slow 1] [--rate 60] \
+        [--speed 1] [--channels drive|engineer|all] [--idle-seconds 0] [--json OUT]
+
+Starts the server (loopback, --session --autoplay), connects N healthy
+WebSocket clients and optional slow clients (tiny receive buffer, never
+read), and reports per client: frames/s vs requested rate, inter-frame
+interval percentiles, sequence gaps, bytes/s, and server-side latencies
+(flush->receive, oldest ingest->receive) using ping/pong clock-offset
+correlation on the same host (uncertainty = min RTT / 2). Samples server
+CPU (utime+stime from /proc) and RSS every second. Prints no telemetry
+values and no file names.
+"""
+import argparse
+import base64
+import json
+import os
+import socket
+import statistics
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+DRIVE = ['motec.SPEED', 'motec.GEAR', 'motec.RPMS', 'motec.THROTTLE', 'motec.BRAKE']
+ENGINEER = DRIVE + ['motec.STEERANGLE', 'motec.G_LON', 'motec.G_LAT'] + [f'motec.TYRE_PRESS_{w}' for w in ('LF', 'RF', 'LR', 'RR')] + [
+    f'motec.{z}_SURF_TEMP_{w}' for w in ('LF', 'RF', 'LR', 'RR') for z in 'LCR'] + [f'motec.SUS_TRAVEL_{w}' for w in ('LF', 'RF', 'LR', 'RR')]
+TICK = os.sysconf('SC_CLK_TCK')
+
+
+def ws_connect(addr, rcvbuf=None):
+    host, port = addr.rsplit(':', 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if rcvbuf:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+    s.settimeout(10)
+    s.connect((host, int(port)))
+    key = base64.b64encode(os.urandom(16)).decode()
+    s.sendall((f'GET /api/v1/stream HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nUpgrade: websocket\r\n'
+               f'Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n').encode())
+    r = b''
+    while b'\r\n\r\n' not in r:
+        c = s.recv(1)
+        if not c:
+            raise RuntimeError('closed during upgrade')
+        r += c
+    if not r.startswith(b'HTTP/1.1 101'):
+        raise RuntimeError(r.split(b'\r\n')[0].decode())
+    return s
+
+
+def send_text(s, obj):
+    data = json.dumps(obj).encode()
+    mask = os.urandom(4)
+    hdr = bytearray([0x81])
+    if len(data) < 126:
+        hdr.append(0x80 | len(data))
+    else:
+        hdr.append(0x80 | 126)
+        hdr += struct.pack('>H', len(data))
+    s.sendall(bytes(hdr) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+
+def recv_exact(s, n):
+    out = bytearray()
+    while len(out) < n:
+        c = s.recv(n - len(out))
+        if not c:
+            raise EOFError
+        out += c
+    return bytes(out)
+
+
+def recv_frame(s):
+    b0, b1 = recv_exact(s, 2)
+    n = b1 & 0x7F
+    if n == 126:
+        n = struct.unpack('>H', recv_exact(s, 2))[0]
+    elif n == 127:
+        n = struct.unpack('>Q', recv_exact(s, 8))[0]
+    return b0 & 0x0F, recv_exact(s, n), 2 + n
+
+
+def pct(xs, p):
+    if not xs:
+        return None
+    s = sorted(xs)
+    return s[min(len(s) - 1, int(p * (len(s) - 1)))]
+
+
+class Client(threading.Thread):
+    def __init__(self, addr, channels, rate, stop):
+        super().__init__(daemon=True)
+        self.addr, self.channels, self.rate, self.stop = addr, channels, rate, stop
+        self.arrivals, self.gaps, self.bytes, self.lat_flush, self.lat_ingest = [], 0, 0, [], []
+        self.offsets, self.pings, self.close_code, self.error = [], {}, None, None
+        self.last_seq = None
+        self.decimated = 0
+
+    def run(self):
+        try:
+            s = ws_connect(self.addr)
+            send_text(s, {'type': 'hello', 'protocols': [1], 'rate_hz': self.rate, 'channels': self.channels})
+            s.settimeout(1)
+            next_ping = 0.0
+            while not self.stop.is_set():
+                now = time.monotonic()
+                if now >= next_ping:
+                    nonce = int.from_bytes(os.urandom(4), 'little')
+                    self.pings[nonce] = now
+                    send_text(s, {'type': 'ping', 'nonce': nonce})
+                    next_ping = now + 1.0
+                try:
+                    op, p, n = recv_frame(s)
+                except socket.timeout:
+                    continue
+                t = time.monotonic()
+                self.bytes += n
+                if op == 2:
+                    seq = struct.unpack_from('<Q', p, 16)[0]
+                    flags = struct.unpack_from('<H', p, 2)[0]
+                    flush_us, ingest_us = struct.unpack_from('<QQ', p, 32)
+                    if flags & 1:
+                        self.decimated += 1
+                    if self.last_seq is not None and seq > self.last_seq + 1:
+                        self.gaps += seq - self.last_seq - 1
+                    self.last_seq = seq
+                    self.arrivals.append(t)
+                    if self.offsets:
+                        off = min(self.offsets)[1]  # offset at min RTT
+                        self.lat_flush.append((t * 1e6 - (flush_us - off)) / 1000)
+                        if ingest_us:
+                            self.lat_ingest.append((t * 1e6 - (ingest_us - off)) / 1000)
+                elif op == 1:
+                    m = json.loads(p)
+                    if m.get('type') == 'pong' and m['nonce'] in self.pings:
+                        t0 = self.pings.pop(m['nonce'])
+                        rtt = t - t0
+                        # server_us - local_us at the midpoint
+                        self.offsets.append((rtt, m['server_us'] - ((t0 + t) / 2) * 1e6))
+                elif op == 8:
+                    self.close_code = struct.unpack('>H', p[:2])[0] if len(p) >= 2 else None
+                    return
+        except Exception as e:  # noqa: BLE001 - report, do not crash the bench
+            self.error = repr(e)
+
+
+class Slow(threading.Thread):
+    """Connects with a tiny receive buffer and never reads after hello."""
+
+    def __init__(self, addr, stop):
+        super().__init__(daemon=True)
+        self.addr, self.stop, self.error = addr, stop, None
+
+    def run(self):
+        try:
+            s = ws_connect(self.addr, rcvbuf=2048)
+            send_text(s, {'type': 'hello', 'protocols': [1], 'rate_hz': 60, 'channels': None})
+            self.stop.wait()
+            s.close()
+        except Exception as e:  # noqa: BLE001
+            self.error = repr(e)
+
+
+def proc_sample(pid):
+    with open(f'/proc/{pid}/stat') as f:
+        parts = f.read().rsplit(')', 1)[1].split()
+    cpu = (int(parts[11]) + int(parts[12])) / TICK
+    rss = 0
+    with open(f'/proc/{pid}/status') as f:
+        for line in f:
+            if line.startswith('VmRSS:'):
+                rss = int(line.split()[1]) / 1024
+    return cpu, rss
+
+
+def sample_for(pid, seconds, out):
+    c0, _ = proc_sample(pid)
+    t0 = time.monotonic()
+    last_c, last_t = c0, t0
+    while time.monotonic() - t0 < seconds:
+        time.sleep(1)
+        c, r = proc_sample(pid)
+        t = time.monotonic()
+        out.append({'t': round(t - t0, 1), 'cpu_pct': round(100 * (c - last_c) / (t - last_t), 2), 'rss_mib': round(r, 1)})
+        last_c, last_t = c, t
+    c1, _ = proc_sample(pid)
+    return 100 * (c1 - c0) / (time.monotonic() - t0)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--bin', required=True)
+    ap.add_argument('--store', required=True)
+    ap.add_argument('--session', required=True)
+    ap.add_argument('--seconds', type=float, default=60)
+    ap.add_argument('--clients', type=int, default=3)
+    ap.add_argument('--slow', type=int, default=1)
+    ap.add_argument('--rate', type=int, default=60)
+    ap.add_argument('--speed', type=float, default=1)
+    ap.add_argument('--channels', default='drive')
+    ap.add_argument('--idle-seconds', type=float, default=0)
+    ap.add_argument('--warmup', type=float, default=3)
+    ap.add_argument('--json')
+    a = ap.parse_args()
+    chans = {'drive': DRIVE, 'engineer': ENGINEER, 'all': None}[a.channels]
+
+    report = {'host': {'cpus': os.cpu_count(), 'kernel': os.uname().release}, 'params': {k: v for k, v in vars(a).items() if k not in ('store', 'json', 'bin')}}
+    if a.idle_seconds:
+        p = subprocess.Popen([a.bin, 'serve', '--store', a.store, '--bind', '127.0.0.1:0', '--json'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        p.stdout.readline()
+        time.sleep(2)
+        idle = []
+        cpu = sample_for(p.pid, a.idle_seconds, idle)
+        report['idle'] = {'cpu_pct_mean': round(cpu, 3), 'rss_mib_max': max(x['rss_mib'] for x in idle), 'rss_mib_last': idle[-1]['rss_mib']}
+        p.terminate()
+        p.wait(10)
+
+    p = subprocess.Popen([a.bin, 'serve', '--store', a.store, '--bind', '127.0.0.1:0', '--session', a.session, '--autoplay', '--speed', str(a.speed), '--json'],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    addr = json.loads(p.stdout.readline())['addr']
+    stop = threading.Event()
+    clients = [Client(addr, chans, a.rate, stop) for _ in range(a.clients)]
+    slows = [Slow(addr, stop) for _ in range(a.slow)]
+    for c in clients + slows:
+        c.start()
+    time.sleep(a.warmup)
+    for c in clients:  # measure only after warm-up
+        c.arrivals.clear(); c.lat_flush.clear(); c.lat_ingest.clear(); c.gaps = 0; c.bytes = 0; c.decimated = 0
+    samples = []
+    t0 = time.monotonic()
+    cpu = sample_for(p.pid, a.seconds, samples)
+    dur = time.monotonic() - t0
+    stop.set()
+    st = None
+    try:
+        import urllib.request
+        req = urllib.request.Request(f'http://{addr}/api/v1/diagnostics', headers={'Host': addr})
+        st = json.loads(urllib.request.urlopen(req, timeout=5).read())
+    except Exception as e:  # noqa: BLE001
+        st = {'error': repr(e)}
+    t_stop = time.monotonic()
+    p.terminate()
+    try:
+        p.wait(10)
+    except subprocess.TimeoutExpired:
+        p.kill()
+    report['shutdown_s'] = round(time.monotonic() - t_stop, 3)
+    report['exit_code'] = p.returncode
+    out = []
+    for i, c in enumerate(clients):
+        iv = [1000 * (b - a_) for a_, b in zip(c.arrivals, c.arrivals[1:])]
+        rtt = min(c.offsets)[0] * 1000 if c.offsets else None
+        out.append({
+            'client': i, 'frames': len(c.arrivals), 'fps': round(len(c.arrivals) / dur, 2), 'fps_ratio': round(len(c.arrivals) / dur / a.rate, 3),
+            'interval_ms': {'p50': pct(iv, .5) and round(pct(iv, .5), 2), 'p95': pct(iv, .95) and round(pct(iv, .95), 2), 'max': iv and round(max(iv), 2)},
+            'p95_le_2_5_periods': bool(iv) and pct(iv, .95) <= 2.5 * 1000 / a.rate,
+            'seq_gaps': c.gaps, 'decimated_frames': c.decimated, 'bytes_per_s': round(c.bytes / dur), 'mbit_per_s': round(8 * c.bytes / dur / 1e6, 3),
+            'flush_to_recv_ms': {'p50': pct(c.lat_flush, .5) and round(pct(c.lat_flush, .5), 2), 'p95': pct(c.lat_flush, .95) and round(pct(c.lat_flush, .95), 2)},
+            'ingest_to_recv_ms': {'p50': pct(c.lat_ingest, .5) and round(pct(c.lat_ingest, .5), 2), 'p95': pct(c.lat_ingest, .95) and round(pct(c.lat_ingest, .95), 2)},
+            'clock_uncertainty_ms': rtt and round(rtt / 2, 3), 'close_code': c.close_code, 'error': c.error,
+        })
+    report['clients'] = out
+    report['slow_clients'] = [{'error': s.error} for s in slows]
+    report['server'] = {'cpu_pct_mean': round(cpu, 2), 'rss_mib_max': max(x['rss_mib'] for x in samples), 'rss_mib_first': samples[0]['rss_mib'], 'rss_mib_last': samples[-1]['rss_mib'], 'seconds': round(dur, 1)}
+    report['diagnostics'] = st
+    report['samples'] = samples
+    text = json.dumps(report, indent=1)
+    if a.json:
+        with open(a.json, 'w') as f:
+            f.write(text)
+    summary = {k: v for k, v in report.items() if k not in ('samples', 'diagnostics')}
+    print(json.dumps(summary, indent=1))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
