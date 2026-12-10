@@ -70,15 +70,42 @@ dependencies: 200 packages in the lockfile. Licenses: MIT 147, Apache-2.0 21,
 BSD-2-Clause 8, BSD-3-Clause 2, ISC 8, BlueOak-1.0.0 2 (minimatch and a
 helper; permissive), MPL-2.0 12.
 
-**MPL-2.0 exception, build-only (owner review requested):** `lightningcss`
-and its 11 platform binary packages are MPL-2.0. Vite 8 depends on
-lightningcss for CSS processing, and it cannot be removed without replacing
-Vite. It runs only at build time. No lightningcss code or output under the
-MPL is linked or bundled into `simtel`: the CSS it emits is the project's own
-CSS, transformed. MPL-2.0 is file-level weak copyleft and imposes no
-obligations on unmodified use as a tool. `web/scripts/licenses.mjs` allows
-MPL-2.0 (and similar) only for packages outside the bundle, and fails the
-build if any bundled package is not on the permissive list.
+**MPL-2.0 exception, build-only (owner-authorized, CR-009):** `lightningcss`
+1.33.0 and its 11 platform binary packages (`lightningcss-<platform>`) are
+MPL-2.0. Vite 8.4.2 declares lightningcss as a regular (non-optional)
+dependency and uses it as its default CSS minifier, so it cannot be removed
+without replacing Vite. The owner authorized this
+one exception through the SPEC-002 review follow-up (2026-12-10, ADR-0004
+§7). Scope and limits:
+
+* It covers only packages named `lightningcss` or `lightningcss-*`, used at
+  build time. It does not authorize any MPL-2.0 runtime, linked or bundled
+  dependency, and no other MPL-2.0 package.
+* MPL-2.0 is file-level weak copyleft. The project does not modify or
+  distribute lightningcss files, so the project license stays Apache-2.0
+  and the release notices need no MPL entry.
+* Nothing from lightningcss ships. Earlier builds contained two custom
+  property names that lightningcss generates when it lowers a CSS
+  `color-scheme` declaration (`--lightningcss-light`, `--lightningcss-dark`).
+  The declaration was removed; the dark scheme is set by
+  `<meta name="color-scheme">` in `web/index.html`, which gives the same
+  result in Chromium and WebKit (checked by `expectDarkScheme` in the e2e
+  tests).
+
+Enforcement, all in `web/scripts/licenses.mjs` (CI runs it after
+`npm run build`):
+
+1. MPL-2.0 is accepted in the lockfile only for dev packages whose name
+   matches the exception. A policy self-test runs on every invocation.
+2. A bundled package may not be MPL-2.0 or match the exception name.
+3. No file in `dist/` (embedded into the binary) may contain `lightningcss`,
+   `MPL-2.0`, `Mozilla Public License` or `mozilla.org/MPL`. An injected
+   `--lightningcss-dark` property makes the check fail (negative control in
+   `docs/evidence/SPEC-002.md` §12).
+
+The release binaries were also checked directly: none of these markers occur
+in `simtel` (debug and release builds), and no Rust crate in the workspace
+has an MPL license.
 
 `npm audit --audit-level=high` runs in CI.
 

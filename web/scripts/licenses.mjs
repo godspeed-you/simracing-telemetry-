@@ -10,24 +10,49 @@
 //    written by the Vite build), the license texts are collected into
 //    THIRD-PARTY-JS.txt, which scripts/third-party-licenses.py appends to the
 //    release notices. Run after `npm run build`.
+// 3. The built assets in dist (embedded into the binary) must contain no
+//    trace of the build-only MPL-2.0 tooling (CR-009): no license marker and
+//    no lightningcss-generated identifier.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ALLOW = new Set(['MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', '0BSD', 'BlueOak-1.0.0', 'CC0-1.0', 'Python-2.0', 'CC-BY-4.0', 'Unicode-3.0', 'MPL-2.0']);
 // Allowed only for build/test tooling that is never shipped or linked:
-// - MPL-2.0: lightningcss (+ platform binaries), Vite 8's mandatory CSS
-//   minifier. File-level copyleft attaches to distributing lightningcss
-//   itself; its output (our minified CSS) is not covered and nothing of it
-//   is bundled. Documented in docs/DEPENDENCIES.md for owner review.
 // - CC-BY-4.0 / Python-2.0: data/doc licenses of tooling packages.
+// - MPL-2.0: ONLY the named packages below (owner-authorized build-only
+//   exception, CR-009; docs/DEPENDENCIES.md, ADR-0004): lightningcss and its
+//   platform binaries, Vite 8's mandatory CSS transformer. Any other MPL-2.0
+//   package, and any MPL-2.0 package in the bundle, fails this check.
 const DEV_ONLY = new Set(['CC-BY-4.0', 'Python-2.0', 'MPL-2.0']);
+const MPL_EXCEPTION = /^lightningcss(-[a-z0-9]+(-[a-z0-9]+)*)?$/;
 
-function ok(expr, dev) {
+/** Is license expression `expr` acceptable for package `name`? */
+export function ok(expr, dev, name) {
   // Accept "A OR B" if any alternative is allowed; "A AND B" needs all.
   const e = String(expr).replace(/[()]/g, '').trim();
-  if (e.includes(' OR ')) return e.split(' OR ').some((x) => ok(x, dev));
-  if (e.includes(' AND ')) return e.split(' AND ').every((x) => ok(x, dev));
+  if (e.includes(' OR ')) return e.split(' OR ').some((x) => ok(x, dev, name));
+  if (e.includes(' AND ')) return e.split(' AND ').every((x) => ok(x, dev, name));
+  if (e === 'MPL-2.0' && !MPL_EXCEPTION.test(name ?? '')) return false;
   return ALLOW.has(e) && (dev || !DEV_ONLY.has(e));
+}
+
+// Policy self-test: runs on every invocation (CI included), so a later edit
+// cannot silently widen the exception.
+for (const [expr, dev, name, want] of [
+  ['MPL-2.0', true, 'lightningcss', true],
+  ['MPL-2.0', true, 'lightningcss-linux-x64-gnu', true],
+  ['MPL-2.0', false, 'lightningcss', false], // never in the bundle
+  ['MPL-2.0', true, 'some-other-pkg', false], // exception is by name
+  ['MPL-2.0', true, 'lightningcss2', false],
+  ['MIT OR MPL-2.0', false, 'x', true],
+  ['MIT AND MPL-2.0', true, 'x', false],
+  ['GPL-3.0', true, 'x', false],
+  ['MIT', false, 'svelte', true],
+]) {
+  if (ok(expr, dev, name) !== want) {
+    console.error(`license policy self-test failed: ${expr} dev=${dev} ${name} -> expected ${want}`);
+    process.exit(1);
+  }
 }
 
 const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
@@ -38,7 +63,7 @@ for (const [path, p] of Object.entries(lock.packages)) {
   const name = path.replace(/^.*node_modules\//, '');
   const lic = p.license ?? 'UNKNOWN';
   counts[lic] = (counts[lic] ?? 0) + 1;
-  if (!ok(lic, p.dev === true)) bad.push(`${name}@${p.version}: ${lic}${p.dev ? ' (dev)' : ''}`);
+  if (!ok(lic, p.dev === true, name)) bad.push(`${name}@${p.version}: ${lic}${p.dev ? ' (dev)' : ''}`);
 }
 console.log(`${Object.keys(lock.packages).length - 1} packages in package-lock.json`);
 for (const [l, n] of Object.entries(counts).sort((a, b) => b[1] - a[1])) console.log(`  ${String(n).padStart(4)}  ${l}`);
@@ -59,7 +84,7 @@ out += 'Vite bundle module graph. Build and test tooling is not shipped.\n\n';
 for (const name of bundled) {
   const dir = join('node_modules', name);
   const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-  if (!ok(pkg.license, false)) {
+  if (!ok(pkg.license, false, name) || MPL_EXCEPTION.test(name)) {
     console.error(`bundled package ${name} has license ${pkg.license}`);
     process.exit(1);
   }
@@ -74,3 +99,27 @@ for (const name of bundled) {
 }
 writeFileSync('THIRD-PARTY-JS.txt', out);
 console.log(`bundled: ${bundled.join(', ')} -> THIRD-PARTY-JS.txt`);
+
+const MARKERS = [/lightningcss/i, /MPL-2\.0/, /Mozilla Public License/i, /mozilla\.org\/MPL/i];
+if (!existsSync('dist')) {
+  console.error('dist/ is missing: run `npm run build` first');
+  process.exit(1);
+}
+const assets = [];
+const walk = (d) => {
+  for (const f of readdirSync(d, { withFileTypes: true })) {
+    const p = join(d, f.name);
+    if (f.isDirectory()) walk(p);
+    else assets.push(p);
+  }
+};
+walk('dist');
+for (const f of assets) {
+  const text = readFileSync(f, 'latin1');
+  const hit = MARKERS.find((m) => m.test(text));
+  if (hit) {
+    console.error(`${f} contains ${hit} (build-only MPL tooling must leave no trace in shipped assets)`);
+    process.exit(1);
+  }
+}
+console.log(`dist: ${assets.length} files, no MPL/lightningcss markers`);
