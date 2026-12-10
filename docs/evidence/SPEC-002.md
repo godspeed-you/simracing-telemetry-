@@ -48,7 +48,7 @@ private bench data.
 |---|---|---|
 | Format | `cargo fmt --all --check` | exit 0 |
 | Lint | `cargo clippy --workspace --all-targets --locked -j4 -- -D warnings` | exit 0 |
-| Tests | `cargo test --workspace --locked -j4` | exit 0; **144 passed**, 0 failed, 0 ignored (`telemetry-server`: 23 unit + 21 integration + 1 vector) |
+| Tests | `cargo test --workspace --locked -j4` | exit 0; **145 passed**, 0 failed, 0 ignored (`telemetry-server`: 23 unit + 22 integration + 1 vector) |
 | Rustdoc | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked` | exit 0 |
 | Supply chain | `cargo deny check` | exit 0; `advisories ok, bans ok, licenses ok, sources ok` |
 | Frontend install | `npm ci --ignore-scripts` (lockfile v3) | exit 0 |
@@ -66,7 +66,7 @@ private bench data.
 | Benchmarks | `scripts/bench-serve.py`, `scripts/bench-browser.mjs` | §6 |
 | Soak | `scripts/soak-serve.py` + `scripts/soak-browser.mjs`, 30 min | §7 |
 
-SPEC-001 tests are part of the 144 and all pass. The SPEC-001 replay trace hash
+SPEC-001 tests are part of the 145 and all pass. The SPEC-001 replay trace hash
 is unchanged.
 
 ## 3. Acceptance gates S01–S11
@@ -116,9 +116,11 @@ handle).
 ## 6. Performance (SPEC-002 §7)
 
 **Setup.** think3 (§1), Linux, release build of the follow-up candidate code
-(embedded build ID `aabb1247c614a88c`; run 2026-12-10 15:15–15:27), all
-processes on one host over loopback. The tables replace the numbers of the
-first candidate; the differences are within run-to-run variation. Input: real session `s-8f5e94f2564d4b48`
+(embedded build ID `aabb1247c614a88c`, with the closing handshake of §12.6;
+run 2026-12-10 16:37–16:50), all processes on one host over loopback. The
+tables replace the numbers of the first candidate. A run on `9a190c3`
+(before §12.6) gave equivalent results; the differences are within
+run-to-run variation. Input: real session `s-8f5e94f2564d4b48`
 (78 channels at 20/60/100/200 Hz, from the SPEC-001 import), started at 1x
 with `--autoplay` unless noted. Outputs are kept privately as JSON.
 
@@ -142,43 +144,43 @@ node scripts/bench-browser.mjs --bin target/release/simtel --store <private> --s
 
 | Run | Rate, speed, channels | fps per healthy client | Interval p50 / p95 / max | Seq. gaps | Per-client throughput | flush→recv p95 | ingest→recv p95 (± uncertainty) | Server CPU / RSS |
 |---|---|---|---|---|---|---|---|---|
-| drive60 | 60 Hz, 1x, Drive (5 ch) | 60.0, 60.0, 60.0 | 16.67 / 17.93 / 21.7 ms | 0 | 10.7 kB/s = **0.086 Mbit/s** | 1.30 ms | 17.7 ms (±0.08) | 10.8 % / 83.3 MiB |
-| drive30 | 30 Hz, 1x, Drive | 30.0 ×3 | 33.3 / 34.5 / 42.3 ms | 0 | 0.062 Mbit/s | 1.28 ms | 34.8 ms (±0.09) | 9.6 % / 83.3 MiB |
-| eng60 | 60 Hz, 1x, Engineer (28 ch) | 60.0 ×3 | 16.63 / 17.90 / 37.1 ms | 0 | **0.491 Mbit/s** | 1.41 ms | 17.3 ms (±0.07) | 11.5 % / 83.4 MiB |
-| all60 | 60 Hz, 1x, all 78 ch | 60.0 ×3 | 16.65 / 18.02 / 21.1 ms | 0 | 1.52 Mbit/s | 1.35 ms | 16.9 ms (±0.09) | 11.0 % / 83.5 MiB |
-| eng60x10 | 60 Hz, **10x**, Engineer | 60.0 ×3 | 16.63 / 17.75 / 25.6 ms | 0 | 2.47 Mbit/s | 1.18 ms | 18.0 ms (±0.08) | 25.4 % / 83.8 MiB |
+| drive60 | 60 Hz, 1x, Drive (5 ch) | 60.0, 60.0, 60.0 | 16.63 / 17.96 / 26.7 ms | 0 | 10.5 kB/s = **0.084 Mbit/s** | 1.31 ms | 18.2 ms (±0.07) | 11.5 % / 83.4 MiB |
+| drive30 | 30 Hz, 1x, Drive | 30.0 ×3 | 33.3 / 34.8 / 39.9 ms | 0 | 0.062 Mbit/s | 1.45 ms | 34.6 ms (±0.07) | 9.8 % / 83.3 MiB |
+| eng60 | 60 Hz, 1x, Engineer (28 ch) | 60.0 ×3 | 16.64 / 17.87 / 24.9 ms | 0 | **0.491 Mbit/s** | 1.30 ms | 16.9 ms (±0.07) | 11.1 % / 83.4 MiB |
+| all60 | 60 Hz, 1x, all 78 ch | 60.0 ×3 | 16.67 / 17.86 / 26.9 ms | 0 | 1.52 Mbit/s | 1.32 ms | 16.9 ms (±0.11) | 11.2 % / 83.4 MiB |
+| eng60x10 | 60 Hz, **10x**, Engineer | 60.0 ×3 | 16.63 / 17.81 / 22.3 ms | 0 | 2.45 Mbit/s | 1.22 ms | 18.1 ms (±0.09) | 26.8 % / 83.9 MiB |
 
 All runs:
 - Slow client: dropped by the 5 s write timeout (`write_timeouts` 1, `slow_disconnects` 0); the healthy clients were unaffected.
 - `incoming_throttled` 0 in every run: ordinary clients never reach the incoming message budget (§12.4).
 - Shutdown with clients attached: 0.015–0.016 s, exit 0.
 - Idle (session loaded, no clients, 30 s after the drive60 run): **0.6 % CPU, 7.3 MiB RSS**.
-- At 10x every frame is flagged decimated: 3,604 frames per client and 242,534 decimated channel blocks in total. These are real min/max/marker samples (§3 S04).
+- At 10x every frame is flagged decimated: 3,604 frames per client and 243,346 decimated channel blocks in total. These are real min/max/marker samples (§3 S04).
 
 ### Browser render (one dashboard, 60 Hz subscription, 60 s after 5 s warm-up)
 
 | Viewport | Preset | rAF fps | rAF interval median / p95 / max | Long frames > 50 ms | Frames received/s | Seq. gaps | ingest→render p50 / p95 (clock RTT) | JS heap |
 |---|---|---|---|---|---|---|---|---|
-| 1280×800 | Drive | 59.98 | 16.7 / 16.8 / 33.4 ms | 0 | 60.2 | 0 | 25.9 / 27.9 ms (0.5 ms) | 7.7 MB |
-| 1280×800 | Engineer | 60.00 | 16.7 / 16.7 / 16.8 ms | 0 | 60.1 | 0 | 25.1 / 27.0 ms (0.3 ms) | 15.8 MB |
-| 1280×800 | Analysis | 59.95 | 16.7 / 16.8 / 33.4 ms | 0 | 60.1 | 0 | 27.6 / 29.4 ms (0.4 ms) | 12.0 MB |
-| 1920×1080 | Drive | 59.90 | 16.7 / 16.7 / 50.1 ms | 1 | 60.1 | 0 | 28.9 / 30.8 ms (0.7 ms) | 5.6 MB |
-| 1920×1080 | Engineer | 59.75 | 16.7 / 16.8 / 50.1 ms | 1 | 60.1 | 0 | 24.4 / **26.2 ms** (0.5 ms) | 14.3 MB |
-| 1920×1080 | Analysis | 59.55 | 16.7 / 16.8 / 50.1 ms | 1 | 60.1 | 0 | 29.7 / **32.2 ms** (0.3 ms) | 7.4 MB |
+| 1280×800 | Drive | 60.00 | 16.7 / 16.7 / 33.4 ms | 0 | 60.1 | 0 | 22.6 / 25.0 ms (0.5 ms) | 6.0 MB |
+| 1280×800 | Engineer | 60.00 | 16.7 / 16.7 / 16.8 ms | 0 | 60.1 | 0 | 22.8 / 24.6 ms (0.3 ms) | 14.5 MB |
+| 1280×800 | Analysis | 59.98 | 16.7 / 16.8 / 33.3 ms | 0 | 60.1 | 0 | 12.3 / 15.3 ms (**6.1 ms**) | 11.4 MB |
+| 1920×1080 | Drive | 59.98 | 16.7 / 16.7 / 33.3 ms | 0 | 60.1 | 0 | 14.4 / 32.7 ms (0.5 ms) | 6.8 MB |
+| 1920×1080 | Engineer | 59.72 | 16.7 / 16.7 / 33.4 ms | 0 | 60.1 | 0 | 25.4 / 41.7 ms (0.3 ms) | 9.6 MB |
+| 1920×1080 | Analysis | 59.45 | 16.7 / 16.8 / 50.0 ms | 0 | 60.1 | 0 | 27.7 / **42.6 ms** (0.3 ms) | 8.2 MB |
 
-0 page errors and 0 reconnects in every run. Analysis at 1280×800 is new in this matrix. Each 1920×1080 run had one frame interval of 50.1 ms (just over the 50 ms long-frame threshold); there were no others.
+0 page errors, 0 reconnects and 0 long frames in every run. Analysis at 1280×800 is new in this matrix. Its clock correlation had a 6.1 ms round trip (others ≤ 0.5 ms), so its latency figure is less certain than the others.
 
 ### Assessment against SPEC-002 §7
 
 | Metric | Target | Result | Status |
 |---|---|---|---|
-| Active publish cadence | mean ≥ 90 % of requested; p95 ≤ 2.5 periods | 100 % at 30 and 60 Hz; p95 1.03–1.08 periods | **met** |
-| Render | ≥ 50 FPS mean on a 60 Hz-capable browser | 59.55–60.0 FPS headless Chromium | **met** (headless; physical tablet DEFERRED) |
-| Latency | local 1x p95 ingest→render ≤ 100 ms | ≤ 32.2 ms, clock RTT ≤ 0.7 ms | **met** (same host) |
+| Active publish cadence | mean ≥ 90 % of requested; p95 ≤ 2.5 periods | 100 % at 30 and 60 Hz; p95 1.04–1.08 periods | **met** |
+| Render | ≥ 50 FPS mean on a 60 Hz-capable browser | 59.45–60.0 FPS headless Chromium | **met** (headless; physical tablet DEFERRED) |
+| Latency | local 1x p95 ingest→render ≤ 100 ms | ≤ 42.6 ms; clock RTT ≤ 0.5 ms, except 6.1 ms in one run | **met** (same host) |
 | Fanout | ≥ 3 healthy + 1 slow; cadence kept; max-client rejection | met in all runs; 4429 and 4408 in tests | **met** |
 | Resource use | 1x + 3 clients ≤ 150 MiB and ≤ 50 % of one core; idle ≤ 60 MiB and ≤ 2 % | 83 MiB, 10–12 %; idle 7.3 MiB, 0.6 % | **met** |
-| Soak | final RSS ≤ warm-up + max(20 MiB, 15 %) | 85.8 ≤ 104.3 MiB | **met** (§7) |
-| Throughput | ≤ 1 Mbit/s for typical default layouts | Drive 0.086, Engineer 0.491 Mbit/s; all 78 channels 1.52 Mbit/s (not a default layout); 10x Engineer 2.47 Mbit/s with explicit decimation | **met** for the default layouts |
+| Soak | final RSS ≤ warm-up + max(20 MiB, 15 %) | 87.7 ≤ 104.4 MiB | **met** (§7) |
+| Throughput | ≤ 1 Mbit/s for typical default layouts | Drive 0.084, Engineer 0.491 Mbit/s; all 78 channels 1.52 Mbit/s (not a default layout); 10x Engineer 2.45 Mbit/s with explicit decimation | **met** for the default layouts |
 | Shutdown | ≤ 5 s under saturated queues | 0.016 s in the benchmarks; < 5 s with stuck clients in `source_switch_and_shutdown_under_load_with_stuck_clients` | **met** |
 
 **Limitations.**
@@ -188,11 +190,11 @@ All runs:
 
 ## 7. Soak
 
-**Build:** release binary of the follow-up candidate code (the same binary
-as §6, embedded build ID `aabb1247c614a88c`). Local, think3, 2026-12-10
-15:27–15:58, 30.5 min. Real session `s-8f5e94f2564d4b48` from a fresh copy
+**Build:** release binary of the final follow-up code, with the closing
+handshake of §12.6 (the same binary as §6, embedded build ID
+`aabb1247c614a88c`). Local, think3, 2026-12-10 16:50–17:21, 30.5 min. Real session `s-8f5e94f2564d4b48` from a fresh copy
 of the store. It was repeated because the follow-up changed server behaviour
-(WebSocket loop order, incoming budget, slow-client accounting).
+(WebSocket loop order, incoming budget, slow-client accounting, closing handshake).
 
 ```text
 python3 scripts/soak-serve.py --bin target/release/simtel --store <fresh copy> \
@@ -214,13 +216,13 @@ Both exit 0. Load during the run:
 
 | Metric | Result | Target |
 |---|---|---|
-| RSS start / end of 5-min warm-up / final / max after warm-up | 83.1 / 84.3 / 85.8 / 85.9 MiB | final ≤ warm-up + max(20 MiB, 15 %) = 104.3 MiB: **met** |
-| CPU, mean over the run | 6.61 % of one core | — |
-| Healthy clients | 109,549 frames each, 59.81 fps, 0 frames replaced, reliable high-water 4, closed by shutdown (1001), no error | ≥ 90 % of 60 Hz: **met** |
+| RSS start / end of 5-min warm-up / final / max after warm-up | 83.1 / 84.4 / 87.7 / 87.7 MiB | final ≤ warm-up + max(20 MiB, 15 %) = 104.4 MiB: **met** |
+| CPU, mean over the run | 6.65 % of one core | — |
+| Healthy clients | 109,543 frames each, 59.81 fps, 0 frames replaced, reliable high-water 4, closed by shutdown (1001), no error | ≥ 90 % of 60 Hz: **met** |
 | Slow client | dropped by the 5 s write timeout: `write_timeouts` 1, `slow_disconnects` 0 | counted (CR-010) |
-| Churn clients | 30, 0 errors, ≥ 575 frames each | — |
+| Churn clients | 30, 0 errors, ≥ 580 frames each | — |
 | Seeks / switches | 15 seeks accepted; 6 switches and 6 switch-backs, every request HTTP 200 | — |
-| CLI import while serving | exit 0, 0.9 s; catalog total 2; second session found by the running server | — |
+| CLI import while serving | exit 0, 1.0 s; catalog total 2; second session found by the running server | — |
 | Control rejects / clients rejected / source reconnects / stop timeouts / incoming throttled | 0 / 0 / 0 / 0 / 0 | — |
 | Shutdown | 0.032 s, exit 0 | ≤ 5 s: **met** |
 
@@ -228,21 +230,24 @@ Both exit 0. Load during the run:
 
 | Metric | Result |
 |---|---|
-| JS heap | 11.9 MB at warm-up end, max 30.2 MB after warm-up, 10.7 MB final; it oscillates 5.8–30.2 MB with garbage collection, with no upward trend |
+| JS heap | 11.0 MB at warm-up end, max 28.5 MB after warm-up, 23.6 MB final; it oscillates 5.9–28.5 MB with garbage collection, with no upward trend |
 | DOM nodes per profile (min–max) | Drive 143–150, Engineer 290–301, user copy 282–307, Analysis 268–457 |
 | Rings / ring samples | at most 28 rings and 91,963 samples (bounded by 4,096 per ring) |
-| Frames received | 104,246 in 1,742 s (59.84/s) |
+| Frames received | 104,247 in 1,742 s (59.84/s) |
 | Layout edits | 14 of 14 saved (7 removes, 7 adds); user profiles stayed at 1 |
-| Reconnects / page errors / long frames (> 50 ms) | 0 / 0 / 9 |
+| Reconnects / page errors / long frames (> 50 ms) | 0 / 0 / 5 |
 
 Result: **PASS**. There is no monotonic growth of server RSS, browser heap,
-DOM or buffers, and no stalls or errors. The first candidate's soak (commit
-`a8387bf`, same load) is superseded; its server RSS was 83.8 → 91.5 MiB.
+DOM or buffers, and no stalls or errors. Earlier soaks with the same load
+are superseded: the first candidate (`a8387bf`, server RSS 83.8 → 91.5 MiB)
+and `9a190c3` before §12.6 (84.3 → 85.8 MiB, also PASS).
 
 ## 8. Screenshots
 
-`docs/evidence/screenshots/spec-002/` holds 70 PNGs (9.9 MB) from the final
-Chromium e2e run (`web/tests/e2e`). All use **synthetic** fixtures (car
+`docs/evidence/screenshots/spec-002/` holds 70 PNGs (9.9 MB) from the
+Chromium e2e run of the final frontend build (`aabb1247c614a88c`;
+`web/tests/e2e`). The later server-only change (§12.6) does not affect
+rendering; the suite passed again on the final binary. All use **synthetic** fixtures (car
 "Synthetic Car", venue "Synthetic Venue"). File names:
 `<state>_<width>x<height>_dpr<N>.png`. `scripts/curate-screenshots.py` copies
 them, re-encodes them losslessly (Pillow, maximum zlib level) and fails if
@@ -311,6 +316,7 @@ Workflow `.github/workflows/ci.yml` on every push to `spec-*/**`:
 | 48518379208 | `832104b` | linux, windows, web, cargo-deny pass; e2e **failed**: WebKit smoke CSP console error from Playwright's screenshot injection (§9); package skipped |
 | 48519348144 | `a8387bf` | linux, windows, web, cargo-deny, e2e (Chromium + WebKit smoke) pass. In package (Linux, Windows), the release build and release smoke pass, but packaging **failed** because `docs/releases/v0.0.2.md` was not committed yet |
 | 48530235877 | `897f463` | all jobs pass, including package (Linux, Windows). This is the candidate of the independent acceptance review |
+| 48575649207 | `9a190c3` | first follow-up push: linux, web, e2e, cargo-deny pass; windows **failed** in `logout_and_shutdown_under_incoming_flood` (4401 Close frame lost) and `incoming_floods_are_bounded_and_fair` (healthy client not read); package skipped. Fixed, §12.6 |
 | follow-up | candidate head | reported in the handoff with the commit SHA (this file is not amended just to record its own run) |
 
 The `package` job uploads build artifacts only. Nothing is published, tagged
@@ -343,7 +349,7 @@ outputs and negative-control outputs are kept privately with the bench data.
 | CR-008 visual evidence | **PASS** | 70 synthetic screenshots: all three presets at 800×480, 1280×800, 1920×1080, 2560×1440 and 480×800 portrait, each at DPR 1 and 2; editor, palette, settings, unsupported and reconnect states at all four landscape sizes; Analysis with the sidebar expanded, collapsed and as a drawer. Lossless re-encoding with a pixel comparison (`scripts/curate-screenshots.py`). Real-data shots stay outside the repository. §8. |
 | CR-009 lightningcss (MPL-2.0) | **PASS** (owner-authorized exception) | Build-only exception for `lightningcss` and `lightningcss-*`, enforced by name. A new `dist/` scan fails the license check on any lightningcss or MPL marker. The two generated `--lightningcss-*` properties were removed from the shipped CSS. Binaries, bundle and CSS contain no marker (§12.5). `docs/DEPENDENCIES.md`, ADR-0004 §7. |
 | CR-010 write-timeout regression test | **PASS** | `write_timeout_drops_blocked_client_and_releases_it` (§12.4). |
-| CR-011 incoming WebSocket fairness | **PASS** | Writer-first select and a per-connection token bucket that pauses reading (TCP backpressure). Tests: `incoming_floods_are_bounded_and_fair` and `logout_and_shutdown_under_incoming_flood`. A negative control is in §12.4. |
+| CR-011 incoming WebSocket fairness | **PASS** | Writer-first select and a per-connection token bucket that pauses reading (TCP backpressure), plus a bounded closing handshake so a throttled client still receives its Close code (§12.6). Tests: `incoming_floods_are_bounded_and_fair`, `logout_and_shutdown_under_incoming_flood`, `server_close_completes_the_handshake_with_unread_client_data`. Negative controls in §12.4 and §12.6. |
 
 ### 12.1 CR-004: timing assertions in the server integration tests
 
@@ -368,7 +374,7 @@ What else was loading the host at those times is not recorded.
 | `subscribe_changes_channels_and_rate` | Read 2 s and expect ≥ 45 frames at 30 Hz. Read 0.5 s for the pong. | Wait for 45 frames at 30 Hz, then for the pong. | Same checks. |
 | `source_switch_and_shutdown_under_load_with_stuck_clients` | Three fixed reads: 1.5 s expecting > 50 frames; 1.5 s after the switch; 1 s after the burst expecting ≥ 45 frames. | Event waits for the same counts. After the switch, wait for 30 frames with `epoch ≥` the play response's epoch. | Same checks. The no-old-epoch-after-schema check and the 429 burst are unchanged. |
 | Shutdown deadlines (several tests) | < 5 s | < 5 s, unchanged | A requirement (SPEC-002 §7), not jitter: a large margin over the measured 0.02 s. |
-| New: `logout_and_shutdown_under_incoming_flood` | — | 4401 within 3 s of logout | A bound on a requirement; measured 1.2–2.3 ms. |
+| New: `logout_and_shutdown_under_incoming_flood` | — | 4401 within 3 s of logout | A bound on a requirement; measured 2.6–23 ms (final code). |
 
 **Scheduler jitter vs correctness.** Every remaining time bound is either a
 requirement (shutdown ≤ 5 s) or a ceiling far above the measured value.
@@ -392,8 +398,10 @@ seeds; each log records the test names and results.
 | Reviewed code: `443d046` (server code identical to `897f463`; the only later commit changes a CI workflow) | normal | 30 | 0 | 17 | 12 s (12–12; 1 s resolution) |
 | same | contention | 20 | 0 | 17 | 13.2 s (13–14) |
 | Follow-up code before the closed-writer fix | normal | 30 | **1** | 20 | 16.6 s (13.5–17.0) |
-| Final follow-up code | normal | 30 | 0 | 21 | 16.7 s (16.7–17.0) |
+| Follow-up code `9a190c3` (before the closing-handshake fix, §12.6) | normal | 30 | 0 | 21 | 16.7 s (16.7–17.0) |
 | same | contention | 20 | 0 | 21 | 19.0 s (18.3–19.7) |
+| **Final code** (with the closing handshake) | normal | 30 | 0 | 22 | 19.1 s (19.0–19.4) |
+| same | contention | 20 | 0 | 22 | 22.6 s (21.8–23.4) |
 
 - **The original failure was not reproduced** in 50 runs of the reviewed code, 20 of them under contention. No root cause is claimed. The changes in §12.1 remove the dependence on host timing that the recorded failures show.
 - **The one failure (pre-fix run 28 of 30) was a real bug, not jitter.** `incoming_floods_are_bounded_and_fair` saw `slow_disconnects == 1`. `Hub::send` counted `TrySendError::Closed` as a slow-client disconnect: the writer task had already ended because its socket closed, but was not yet unregistered. Fixed: only `Full` counts as slow. New test: `closed_writer_is_not_counted_as_slow`. **Negative control:** with the old code it fails (`left: 1, right: 0`). The pre-fix logs are kept.
@@ -434,7 +442,7 @@ and its client never reads. It asserts:
 - A new connection works afterwards (reconnect).
 - Shutdown completes within 5 s, the replay is stopped and no client is left.
 
-The drop was detected after 0.51–0.52 s (5 runs with `--nocapture`).
+The drop was detected after 0.52 s (5 runs of the final code with `--nocapture`).
 
 **CR-011: select order and budget.** Previously the per-connection loop used
 a biased select with the incoming socket first. A client flooding pings or
@@ -454,15 +462,15 @@ codes, and epoch ordering (frames are still drained by epoch after the
 reliable queue).
 
 `incoming_floods_are_bounded_and_fair` runs a ping flooder, a subscribe
-flooder and a healthy client for 4 s plus a 1 s tail. In 5 runs with
-`--nocapture`:
-- 77,245–78,813 pings got 112 pongs each time, and 37,025–38,500 subscribes got 29 schemas. Both are within the budget (32 + 16/s × 5 s), and the pongs arrived in order. The budget ran out 101–102 times (`incoming_throttled`).
-- The hub produced 300–301 frames at 60 Hz and 150 at 30 Hz in the counting window. The pinger received 319 frames, the subscriber 300–319 and the healthy 30 Hz client 160. Clients count from connection, so their totals include frames from the 300 ms settle pause before the window.
+flooder and a healthy client for 4 s plus a 1 s tail. In 5 runs of the
+final code with `--nocapture`:
+- 76,922–80,632 pings got 112 pongs each time, and 36,773–37,667 subscribes got 29 schemas. Both are within the budget (32 + 16/s × 5 s), and the pongs arrived in order. The budget ran out 101–102 times (`incoming_throttled`).
+- The hub produced 300–301 frames at 60 Hz and 150 at 30 Hz in the counting window. The pinger received 319–320 frames, the subscriber 319 and the healthy 30 Hz client 160. Clients count from connection, so their totals include frames from the 300 ms settle pause before the window.
 - `slow_disconnects` stayed 0.
 - After the flood, a malformed message closes with 4400, an oversized message gets no pong, and the client count returns to 1.
 
 `logout_and_shutdown_under_incoming_flood` (LAN mode): a logged-out
-flooding viewer is closed with 4401 within 3 s (measured 1.2–2.3 ms in 5 runs), and
+flooding viewer is closed with 4401 within 3 s (2.6–23 ms in 5 runs of the final code, measured until the flooding task has ended, which includes the closing handshake), and
 shutdown under the flood completes within 5 s.
 
 **Negative control.** With the old reader-first order and no budget, both
@@ -493,3 +501,38 @@ light scheme. `expectDarkScheme` in the e2e tests asserts this.
 **Negative control for the `dist/` scan.** Appending
 `:root{--lightningcss-dark:initial}` to the built CSS makes
 `node scripts/licenses.mjs` exit 1. Restoring the file makes it exit 0.
+
+### 12.6 Windows CI finding after the first follow-up push
+
+CI run 48575649207 on `9a190c3` (the first push of this follow-up) failed on
+Windows only; the same tests pass on Linux locally and in CI.
+
+- **`logout_and_shutdown_under_incoming_flood`: the client never saw 4401.**
+  A throttled connection always has unread client data. The server sent its
+  Close frame and then dropped the socket, so the OS answered with a TCP
+  reset. On Windows the reset discarded the Close frame before the client
+  read it. On Linux the Close frame survives, but the client's Close reply
+  then fails with a reset. This was a real defect introduced with the budget:
+  a throttled client could lose its close code.
+  **Fix:** a bounded closing handshake (RFC 6455 §7.1.1). After sending
+  Close, the server reads and discards until the client's Close reply or end
+  of stream, for at most 1 s, then closes. Stuck clients whose Close write
+  times out are not waited for, and the shutdown bound is unchanged
+  (`docs/PROTOCOL-002.md` §2, ADR-0004 §7).
+  **New test:** `server_close_completes_the_handshake_with_unread_client_data`.
+  A client with 400 unread pings must receive 1001 at shutdown and then a
+  clean end of stream.
+  **Negative control:** without the handshake it fails 3 of 3 runs on Linux
+  with `ConnectionReset` (os error 104). The source was restored and checked
+  with `cmp`.
+- **`incoming_floods_are_bounded_and_fair`: "0 clients" at the end.** The
+  test stopped reading the healthy client before its malformed and oversized
+  phase, which takes about 11 s at the budget rate. With Windows' smaller
+  socket buffers, the unread client was correctly dropped by the 5 s write
+  timeout. This was a test defect. The healthy client is now read until the
+  end, and the test also asserts that it was never closed.
+
+Because the fix changes server behaviour at connection close, the gates, the
+e2e suites (Chromium, WebKit, real data), the CR-004 repetitions, the
+benchmarks and the 30-minute soak were all repeated on the fixed code; §2,
+§6, §7 and §12.2 report those runs.

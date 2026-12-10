@@ -121,6 +121,13 @@ channel set changes, far below the budget.
 4406 unsupported protocol, 4408 slow client, 4429 too many clients,
 1001 server shutdown.
 
+After sending a Close frame, the server keeps reading (and discards what it
+reads) until the client's Close reply or the end of the stream, for at most
+1 s, and only then closes the TCP connection (closing handshake, RFC 6455
+§7.1.1). Closing with unread client data would make the operating system
+reset the connection, and a reset can discard the Close frame before the
+client reads it. Clients should answer a Close frame promptly; browsers do.
+
 ### Reconnect (client rules)
 
 Exponential backoff with full jitter, from 0.5 s up to a 15 s cap. Close codes

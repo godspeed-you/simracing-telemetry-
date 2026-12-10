@@ -218,6 +218,13 @@ Owner-requested follow-up to the review of candidate `897f463`
   reader-first order let a client that kept sending starve its own writer.
   Logout, revocation and shutdown close via the writer side and so reach a
   throttled connection immediately. Counted in `incoming_throttled`.
+* **Closing handshake (CR-011 follow-up).** After sending a Close frame the
+  server reads and discards until the peer's Close reply or end of stream,
+  for at most 1 s (below the 2 s shutdown drain), before it closes the
+  socket. Without this, a throttled connection was closed with unread data,
+  which makes the OS send a TCP reset; on Windows CI the reset discarded the
+  4401 Close frame before the client read it. Stuck clients whose Close
+  write times out are not waited for.
 * **Write timeout (CR-010).** A WebSocket write that blocks for 5 s drops the
   client without a close frame and increments `write_timeouts`. The timeout
   and a per-connection `SO_SNDBUF` request are `#[doc(hidden)]`
