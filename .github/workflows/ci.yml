@@ -5,12 +5,17 @@ on:
     branches: [main, "spec-*/**"]
   pull_request:
   workflow_dispatch:
+  # Called by release.yml so a tagged release runs every gate and the same
+  # packaging before anything is published.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow is the caller's name when called from release.yml, so a
+  # release dry run on a branch does not cancel that branch's own CI run.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -153,8 +158,8 @@ jobs:
 
   # Release packaging: runs only after every gate above passed. Clean build
   # (no cache) on native runners, smoke test of the exact binary that is
-  # packaged, third-party notices, SHA-256. Publishing is a separate, manual
-  # step from these artifacts.
+  # packaged, third-party notices, SHA-256. Publishing happens only in
+  # release.yml (tag push), from these artifacts.
   package:
     name: package (${{ matrix.target }})
     needs: [linux, windows, deny, web, e2e]
