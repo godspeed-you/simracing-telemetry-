@@ -70,50 +70,97 @@ pub struct HubFrame {
     pub blocks: Vec<FrameBlock>,
 }
 
-/// Reduce `samples` (time-ordered) to at most `k` actual samples: first,
-/// last, and per bucket the minimum and maximum valid sample plus the first
-/// gap/invalid marker. Nothing is interpolated; returns indices kept.
+/// Reduce `samples` (time-ordered) to at most `k` actual samples, without
+/// ever drawing a line across a gap or invalid sample (PROTOCOL-002 §5).
+///
+/// The input is split into runs of drawable samples (valid/stale) and runs
+/// of markers (gap/invalid). Every marker run keeps its first and last
+/// marker, so the client breaks the line and shows the marker extent. Each
+/// drawable run keeps its first and last sample plus, budget permitting, the
+/// minimum and maximum per bucket. If even that does not fit in `k`, the
+/// shortest drawable run lying between two marker runs is dropped and the
+/// three runs become one marker span (first marker .. last marker): visible
+/// data is lost (the block is flagged decimated), but no invalid region is
+/// ever bridged. Nothing is interpolated and timestamps are never changed.
 pub fn decimate(samples: &[WireSample], k: usize) -> Vec<WireSample> {
     let n = samples.len();
     if n <= k {
         return samples.to_vec();
     }
-    debug_assert!(k >= 5);
-    let buckets = ((k - 2) / 3).max(1);
-    let inner = &samples[1..n - 1];
+    // After coarsening, at most [drawable] marker [drawable] remain: cost 6.
+    let k = k.max(6);
+    // (start, end exclusive, is_marker)
+    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+    for (i, s) in samples.iter().enumerate() {
+        let m = s.keep_always();
+        match runs.last_mut() {
+            Some(r) if r.2 == m => r.1 = i + 1,
+            _ => runs.push((i, i + 1, m)),
+        }
+    }
+    let min_cost = |r: &(usize, usize, bool)| (r.1 - r.0).min(2);
+    loop {
+        let total: usize = runs.iter().map(min_cost).sum();
+        if total <= k {
+            break;
+        }
+        let pick = (1..runs.len().saturating_sub(1))
+            .filter(|&j| !runs[j].2 && runs[j - 1].2 && runs[j + 1].2)
+            .min_by_key(|&j| runs[j].1 - runs[j].0);
+        let Some(j) = pick else { break };
+        runs[j - 1].1 = runs[j + 1].1;
+        runs.drain(j..=j + 1);
+    }
+    let base: usize = runs.iter().map(min_cost).sum();
+    let extra = k.saturating_sub(base);
+    let excess: usize = runs
+        .iter()
+        .filter(|r| !r.2)
+        .map(|r| (r.1 - r.0) - min_cost(r))
+        .sum();
     let mut keep: Vec<usize> = Vec::with_capacity(k);
-    keep.push(0);
-    let m = inner.len();
-    for b in 0..buckets {
-        let lo = b * m / buckets;
-        let hi = (b + 1) * m / buckets;
-        if lo >= hi {
+    for r in &runs {
+        let (lo, hi) = (r.0, r.1);
+        let len = hi - lo;
+        if r.2 || len <= 2 {
+            keep.push(lo);
+            keep.push(hi - 1);
             continue;
         }
-        let mut min_i: Option<usize> = None;
-        let mut max_i: Option<usize> = None;
-        let mut mark_i: Option<usize> = None;
-        for (j, s) in inner[lo..hi].iter().enumerate() {
-            let i = lo + j;
-            if s.keep_always() {
-                if mark_i.is_none() {
-                    mark_i = Some(i);
-                }
+        let share = if excess == 0 {
+            0
+        } else {
+            extra * (len - 2) / excess
+        };
+        let budget = 2 + share;
+        if len <= budget {
+            keep.extend(lo..hi);
+            continue;
+        }
+        keep.push(lo);
+        keep.push(hi - 1);
+        let buckets = (budget - 2) / 2;
+        let m = len - 2;
+        for b in 0..buckets {
+            let blo = lo + 1 + b * m / buckets;
+            let bhi = lo + 1 + (b + 1) * m / buckets;
+            if blo >= bhi {
                 continue;
             }
-            if min_i.is_none_or(|x| s.value < inner[x].value) {
-                min_i = Some(i);
+            let mut min_i = blo;
+            let mut max_i = blo;
+            for i in blo..bhi {
+                if samples[i].value < samples[min_i].value {
+                    min_i = i;
+                }
+                if samples[i].value > samples[max_i].value {
+                    max_i = i;
+                }
             }
-            if max_i.is_none_or(|x| s.value > inner[x].value) {
-                max_i = Some(i);
-            }
+            keep.push(min_i);
+            keep.push(max_i);
         }
-        let mut picks: Vec<usize> = [min_i, max_i, mark_i].into_iter().flatten().collect();
-        picks.sort_unstable();
-        picks.dedup();
-        keep.extend(picks.into_iter().map(|i| i + 1));
     }
-    keep.push(n - 1);
     keep.sort_unstable();
     keep.dedup();
     keep.into_iter().map(|i| samples[i]).collect()
@@ -443,5 +490,75 @@ mod tests {
         }
         let small: Vec<_> = (0..5).map(|i| s(i, i as f64)).collect();
         assert_eq!(decimate(&small, K_PER_FRAME), small);
+    }
+
+    /// No kept pair of adjacent drawable samples may have a marker between
+    /// them in the input (that would draw a line across invalid data).
+    fn assert_never_bridges(input: &[WireSample], out: &[WireSample]) {
+        for w in out.windows(2) {
+            if w[0].keep_always() || w[1].keep_always() {
+                continue;
+            }
+            let bridged = input
+                .iter()
+                .any(|x| x.keep_always() && x.t_ns > w[0].t_ns && x.t_ns < w[1].t_ns);
+            assert!(
+                !bridged,
+                "line {} -> {} bridges a marker",
+                w[0].t_ns, w[1].t_ns
+            );
+        }
+    }
+
+    #[test]
+    fn decimation_never_bridges_markers() {
+        let inv = |t: i64| WireSample {
+            t_ns: t,
+            value: f64::NAN,
+            validity: V_INVALID,
+        };
+        // Several markers per bucket (review finding): G, a, I, b in one bucket.
+        let mut v: Vec<WireSample> = (0..64).map(|i| s(i, (i * 7 % 13) as f64)).collect();
+        for t in [3, 5, 9, 20, 21, 40, 41, 42, 55] {
+            v[t as usize] = if t % 2 == 0 {
+                WireSample::gap(t)
+            } else {
+                inv(t)
+            };
+        }
+        let d = decimate(&v, K_PER_FRAME);
+        assert!(d.len() <= K_PER_FRAME, "{}", d.len());
+        assert_never_bridges(&v, &d);
+        // Alternating valid/invalid (worst case): bounded and never bridged.
+        let alt: Vec<WireSample> = (0..64)
+            .map(|i| if i % 2 == 0 { s(i, i as f64) } else { inv(i) })
+            .collect();
+        let d = decimate(&alt, K_PER_FRAME);
+        assert!(d.len() <= K_PER_FRAME, "{}", d.len());
+        assert_never_bridges(&alt, &d);
+        assert!(d.first().unwrap().t_ns == 0 && d.last().unwrap().t_ns == 63);
+        // Pseudo-random mixes.
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..500 {
+            let n = 17 + (x % 48) as usize;
+            let v: Vec<WireSample> = (0..n as i64)
+                .map(|i| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    match x % 5 {
+                        0 => inv(i),
+                        1 => WireSample::gap(i),
+                        _ => s(i, (x % 1000) as f64),
+                    }
+                })
+                .collect();
+            let d = decimate(&v, K_PER_FRAME);
+            assert!(d.len() <= K_PER_FRAME, "{}", d.len());
+            assert_never_bridges(&v, &d);
+            for w in d.windows(2) {
+                assert!(w[0].t_ns < w[1].t_ns);
+            }
+        }
     }
 }

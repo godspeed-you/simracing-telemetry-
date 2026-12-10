@@ -102,8 +102,6 @@ pub struct Auth {
     operator_code: Option<TokenHash>,
     sessions: Mutex<HashMap<TokenHash, Entry>>,
     limiter: Mutex<Limiter>,
-    /// Bumped on every logout/revocation so WebSockets recheck promptly.
-    pub revocations: AtomicU64,
     pub pairing_failures: AtomicU64,
 }
 
@@ -203,7 +201,6 @@ impl Auth {
                 operator_code,
                 sessions: Mutex::new(HashMap::new()),
                 limiter: Mutex::new(Limiter::default()),
-                revocations: AtomicU64::new(0),
                 pairing_failures: AtomicU64::new(0),
             },
             codes,
@@ -213,18 +210,21 @@ impl Auth {
     /// Exchange a pairing code for a session. Returns `(token, view)`.
     pub fn pair(&self, code: &str, ip: IpAddr) -> Result<(String, SessionView), AuthError> {
         let now = Instant::now();
-        self.check_limit(ip, now)?;
+        // A locked-out address may not guess at all.
+        self.check_ip_lock(ip, now)?;
         let h = sha256(normalize_code(code).as_bytes());
         // Compare against both codes in constant time (no early exit).
         let op = self.operator_code.as_ref().is_some_and(|c| ct_eq(c, &h));
         let vi = self.viewer_code.as_ref().is_some_and(|c| ct_eq(c, &h));
+        // A correct code always pairs: the global failure budget only
+        // throttles wrong guesses, so nobody on the LAN can block pairing
+        // by sending wrong codes (128-bit codes make guessing infeasible).
         let role = if op {
             Role::Operator
         } else if vi {
             Role::Viewer
         } else {
-            self.record_failure(ip, now);
-            return Err(AuthError::BadCode);
+            return Err(self.fail(ip, now));
         };
         let token_bytes = random_bytes::<32>()?;
         let token = hex(&token_bytes);
@@ -234,7 +234,20 @@ impl Auth {
         let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         s.retain(|_, e| !e.expired(now));
         if s.len() >= MAX_SESSIONS {
-            return Err(AuthError::TooManySessions);
+            // Full: evict the least recently used viewer session (its open
+            // WebSocket closes at the next heartbeat). Operator sessions are
+            // never evicted; if all are operators, refuse.
+            let lru = s
+                .iter()
+                .filter(|(_, e)| e.role == Role::Viewer)
+                .min_by_key(|(_, e)| e.last_seen)
+                .map(|(k, _)| *k);
+            match lru {
+                Some(k) => {
+                    s.remove(&k);
+                }
+                None => return Err(AuthError::TooManySessions),
+            }
         }
         s.insert(
             hash,
@@ -259,24 +272,35 @@ impl Auth {
         ))
     }
 
-    fn check_limit(&self, ip: IpAddr, now: Instant) -> Result<(), AuthError> {
-        let mut l = self.limiter.lock().unwrap_or_else(|e| e.into_inner());
-        while l
-            .global
-            .front()
-            .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
-        {
-            l.global.pop_front();
-        }
-        if l.global.len() >= GLOBAL_FAILURES_PER_MIN {
-            return Err(AuthError::RateLimited);
-        }
+    fn check_ip_lock(&self, ip: IpAddr, now: Instant) -> Result<(), AuthError> {
+        let l = self.limiter.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = l.per_ip.get(&ip)
             && st.locked_until.is_some_and(|u| now < u)
         {
             return Err(AuthError::RateLimited);
         }
         Ok(())
+    }
+
+    /// Account a wrong code: over the global failure budget the answer is
+    /// `RateLimited`, otherwise the failure is recorded (one lock section).
+    fn fail(&self, ip: IpAddr, now: Instant) -> AuthError {
+        {
+            let mut l = self.limiter.lock().unwrap_or_else(|e| e.into_inner());
+            while l
+                .global
+                .front()
+                .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
+            {
+                l.global.pop_front();
+            }
+            if l.global.len() >= GLOBAL_FAILURES_PER_MIN {
+                self.pairing_failures.fetch_add(1, Ordering::Relaxed);
+                return AuthError::RateLimited;
+            }
+        }
+        self.record_failure(ip, now);
+        AuthError::BadCode
     }
 
     fn record_failure(&self, ip: IpAddr, now: Instant) {
@@ -347,7 +371,6 @@ impl Auth {
     pub fn logout(&self, hash: &TokenHash) {
         let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         s.remove(hash);
-        self.revocations.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Remove every session except `keep`; returns how many were removed.
@@ -355,7 +378,6 @@ impl Auth {
         let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let before = s.len();
         s.retain(|k, _| k == keep);
-        self.revocations.fetch_add(1, Ordering::SeqCst);
         before - s.len()
     }
 
@@ -442,12 +464,12 @@ mod tests {
         for n in 2..=6 {
             let _ = a.pair("WRONG", ip(n));
         }
-        // 10 failures in the last minute: global limit for everyone.
-        assert_eq!(
-            a.pair(codes.viewer.as_deref().unwrap(), ip(99))
-                .unwrap_err(),
-            AuthError::RateLimited
-        );
+        // 10 failures in the last minute: further wrong guesses from any
+        // address are rate limited ...
+        assert_eq!(a.pair("WRONG", ip(99)).unwrap_err(), AuthError::RateLimited);
+        // ... but a correct code still pairs, so flooding wrong codes cannot
+        // lock the owner out (security review finding).
+        assert!(a.pair(codes.viewer.as_deref().unwrap(), ip(99)).is_ok());
     }
 
     #[test]
@@ -469,13 +491,71 @@ mod tests {
         for _ in 0..MAX_SESSIONS {
             toks.push(a.pair(&v, ip(1)).unwrap());
         }
-        assert_eq!(a.pair(&v, ip(1)).unwrap_err(), AuthError::TooManySessions);
+        // Full: the least recently used viewer is evicted, the table stays bounded.
+        std::thread::sleep(Duration::from_millis(2));
+        for t in &toks[1..] {
+            assert!(a.lookup(&t.0).is_some());
+        }
+        let extra = a.pair(&v, ip(1)).unwrap();
+        assert!(a.lookup(&toks[0].0).is_none(), "LRU viewer evicted");
+        assert_eq!(a.sessions.lock().unwrap().len(), MAX_SESSIONS);
+        a.logout(&extra.1.hash);
+        toks.remove(0);
+        toks.insert(0, a.pair(&v, ip(1)).unwrap());
         let keep = toks[0].1.hash;
         assert_eq!(a.revoke_all_except(&keep), MAX_SESSIONS - 1);
         assert!(a.lookup(&toks[1].0).is_none());
         assert!(a.lookup(&toks[0].0).is_some());
         a.logout(&keep);
         assert!(a.lookup(&toks[0].0).is_none());
+    }
+
+    #[test]
+    fn sessions_expire_by_role_idle_and_absolute_ttl() {
+        let now = Instant::now();
+        let e = |role| Entry {
+            role,
+            csrf: String::new(),
+            created: now,
+            last_seen: now,
+            expires_at_unix: 0,
+            tokens: 0.0,
+            refill: now,
+        };
+        let s = Duration::from_secs(1);
+        assert!(!e(Role::Operator).expired(now + OPERATOR_IDLE));
+        assert!(e(Role::Operator).expired(now + OPERATOR_IDLE + s));
+        assert!(!e(Role::Viewer).expired(now + OPERATOR_IDLE + s));
+        assert!(e(Role::Viewer).expired(now + VIEWER_IDLE + s));
+        // Absolute lifetime applies even to a recently used session.
+        let mut busy = e(Role::Viewer);
+        busy.last_seen = now + ABSOLUTE_TTL;
+        assert!(busy.expired(now + ABSOLUTE_TTL + s));
+        // An expired session is removed on lookup (backdated when the
+        // monotonic clock allows it).
+        let (a, codes) = Auth::new(true, false).unwrap();
+        let (tok, v) = a.pair(codes.viewer.as_deref().unwrap(), ip(1)).unwrap();
+        if let Some(old) = now.checked_sub(VIEWER_IDLE + s) {
+            a.sessions
+                .lock()
+                .unwrap()
+                .get_mut(&v.hash)
+                .unwrap()
+                .last_seen = old;
+            assert!(a.lookup(&tok).is_none());
+            assert!(a.sessions.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn operator_sessions_are_never_evicted() {
+        let (a, codes) = Auth::new(true, true).unwrap();
+        let o = codes.operator.unwrap();
+        for _ in 0..MAX_SESSIONS {
+            a.pair(&o, ip(1)).unwrap();
+        }
+        let v = codes.viewer.unwrap();
+        assert_eq!(a.pair(&v, ip(1)).unwrap_err(), AuthError::TooManySessions);
     }
 
     #[test]

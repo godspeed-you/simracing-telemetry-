@@ -16,6 +16,44 @@ use tower::ServiceExt;
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Concurrent connections per non-loopback peer address. A browser needs a
+/// few HTTP connections plus one WebSocket; one LAN host must not be able to
+/// take every slot (`--max-connections`).
+pub const MAX_CONNECTIONS_PER_IP: usize = 16;
+
+/// Per-IP connection counts; the entry is released when the guard drops.
+#[derive(Default)]
+struct PerIp(std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>);
+
+struct IpGuard(Arc<PerIp>, std::net::IpAddr);
+
+impl Drop for IpGuard {
+    fn drop(&mut self) {
+        let mut m = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.1);
+            }
+        }
+    }
+}
+
+impl PerIp {
+    /// Loopback peers (the owner's own machine) are not limited per IP.
+    fn admit(self: &Arc<Self>, ip: std::net::IpAddr) -> Option<Option<IpGuard>> {
+        if ip.is_loopback() || ip.to_canonical().is_loopback() {
+            return Some(None);
+        }
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let n = m.entry(ip).or_insert(0);
+        if *n >= MAX_CONNECTIONS_PER_IP {
+            return None;
+        }
+        *n += 1;
+        Some(Some(IpGuard(self.clone(), ip)))
+    }
+}
 
 /// Load a PEM certificate chain and key into a rustls acceptor.
 pub fn tls_acceptor(
@@ -57,6 +95,7 @@ pub async fn serve(
     shutdown: impl Future<Output = ()>,
 ) {
     let sem = Arc::new(Semaphore::new(max_connections));
+    let per_ip = Arc::new(PerIp::default());
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     tokio::pin!(shutdown);
     loop {
@@ -75,6 +114,11 @@ pub async fn serve(
             },
             _ = &mut shutdown => break,
         };
+        let Some(ip_guard) = per_ip.admit(peer.ip()) else {
+            // Over the per-IP cap: refuse by closing immediately.
+            drop(tcp);
+            continue;
+        };
         let _ = tcp.set_nodelay(true);
         let svc = app
             .clone()
@@ -87,6 +131,7 @@ pub async fn serve(
         let mut stop = stop_rx.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let _ip = ip_guard;
             let mut builder = hyper::server::conn::http1::Builder::new();
             builder
                 .timer(TokioTimer::new())
@@ -131,4 +176,34 @@ pub async fn serve(
     let _ = stop_tx.send(true);
     // Every connection task holds a permit; all permits back = drained.
     let _ = tokio::time::timeout(DRAIN_TIMEOUT, sem.acquire_many(max_connections as u32)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+
+    #[test]
+    fn per_ip_connection_cap_applies_to_lan_peers_only() {
+        let t = Arc::new(PerIp::default());
+        let lan: IpAddr = "192.168.1.30".parse().unwrap();
+        let mut held: Vec<_> = (0..MAX_CONNECTIONS_PER_IP)
+            .map(|_| t.admit(lan).expect("under cap"))
+            .collect();
+        assert!(t.admit(lan).is_none(), "cap reached");
+        // Another LAN host is unaffected.
+        assert!(t.admit("192.168.1.31".parse().unwrap()).is_some());
+        // Releasing one connection frees a slot; releasing all clears the entry.
+        held.pop();
+        assert!(t.admit(lan).is_some());
+        held.clear();
+        assert!(!t.0.lock().unwrap().contains_key(&lan));
+        // Loopback (the owner's machine, also v4-mapped) is not limited per IP.
+        for ip in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            let ip: IpAddr = ip.parse().unwrap();
+            for _ in 0..(MAX_CONNECTIONS_PER_IP * 2) {
+                assert!(matches!(t.admit(ip), Some(None)));
+            }
+        }
+    }
 }

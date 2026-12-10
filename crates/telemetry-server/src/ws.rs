@@ -190,20 +190,33 @@ async fn serve(mut ws: WebSocket, hub: &Arc<Hub>, mut h: ClientHandle) {
             }
             msg = h.rx.recv() => {
                 let Some(t) = msg else { return };
+                if closing(&h) {
+                    continue;
+                }
                 if !send(&mut ws, Message::Text(Utf8Bytes::from(t.as_ref()))).await {
                     return;
                 }
             }
             _ = h.slot.notify.notified() => {
+                // Read the epoch before draining: a frame is sent only if
+                // its epoch's state/schema was already drained before it.
+                let epoch = hub.epoch();
                 // Reliable messages first: they may announce a new epoch.
                 while let Ok(t) = h.rx.try_recv() {
+                    if closing(&h) {
+                        break;
+                    }
                     if !send(&mut ws, Message::Text(Utf8Bytes::from(t.as_ref()))).await {
                         return;
                     }
                 }
-                let epoch = hub.epoch();
                 let subs = hub.subscribed(h.id);
                 while let Some(f) = h.slot.pop_frame() {
+                    // A killed client (slow, revoked, shutdown) closes now
+                    // instead of flushing its backlog first.
+                    if closing(&h) {
+                        break;
+                    }
                     if f.epoch != epoch {
                         continue;
                     }
@@ -217,6 +230,10 @@ async fn serve(mut ws: WebSocket, hub: &Arc<Hub>, mut h: ClientHandle) {
             }
         }
     }
+}
+
+fn closing(h: &ClientHandle) -> bool {
+    h.slot.close.load(Ordering::SeqCst) != 0
 }
 
 async fn send(ws: &mut WebSocket, m: Message) -> bool {

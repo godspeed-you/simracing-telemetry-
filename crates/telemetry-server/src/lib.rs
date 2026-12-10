@@ -142,6 +142,7 @@ impl Server {
             tls: cfg.tls.is_some(),
             lan: cfg.lan,
             max_clients: cfg.max_clients,
+            cookie: http::cookie_name_for(cfg.tls.is_some(), port),
         });
         Ok(Server {
             listener,

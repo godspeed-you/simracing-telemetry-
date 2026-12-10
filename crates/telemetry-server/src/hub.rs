@@ -69,9 +69,15 @@ impl ChanAcc {
         if self.samples.len() >= ACC_CAP {
             self.samples = decimate(&self.samples, K_PER_FRAME);
         }
-        // Keep time order even for markers that arrive with an older time.
-        let t = self.samples.last().map_or(s.t_ns, |l| l.t_ns.max(s.t_ns));
-        self.samples.push(WireSample { t_ns: t, ..s });
+        // Keep time order without altering timestamps: the replay delivers
+        // each channel in time order, but a marker may carry an older time
+        // (e.g. a gap's start); insert it in place.
+        if self.samples.last().is_none_or(|l| l.t_ns <= s.t_ns) {
+            self.samples.push(s);
+        } else {
+            let at = self.samples.partition_point(|x| x.t_ns <= s.t_ns);
+            self.samples.insert(at, s);
+        }
         self.represented = self.represented.saturating_add(1);
     }
 }
@@ -1037,12 +1043,24 @@ impl Hub {
     }
 
     fn try_control(&self, c: Control) -> Result<(), Reject> {
-        let i = self.lock();
+        self.try_control_set(c, None)
+    }
+
+    /// Send a control and, if accepted, set the lifecycle under the same
+    /// lock, so the pump cannot apply the engine's answer (e.g. `Seeked`)
+    /// in between and have it overwritten.
+    fn try_control_set(&self, c: Control, then: Option<Lifecycle>) -> Result<(), Reject> {
+        let mut i = self.lock();
         let Some(r) = i.replay.as_ref() else {
             return Err(Reject::NotReady);
         };
         match r.controller.try_send(c) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                if let Some(l) = then {
+                    i.lifecycle = l;
+                }
+                Ok(())
+            }
             Err(ControlError::Full(_)) => Err(Reject::Busy),
             Err(ControlError::Closed(_)) => Err(Reject::SourceEnded),
         }
@@ -1131,13 +1149,9 @@ impl Hub {
                     Some(p) if p.is_finite() && p >= 0.0 && p <= duration as f64 => {
                         let p = p as i64;
                         match lifecycle {
-                            Lifecycle::Playing | Lifecycle::Paused | Lifecycle::Seeking => {
-                                let r = self.try_control(Control::Seek(p));
-                                if r.is_ok() {
-                                    self.lock().lifecycle = Lifecycle::Seeking;
-                                }
-                                r.map(|_| "accepted")
-                            }
+                            Lifecycle::Playing | Lifecycle::Paused | Lifecycle::Seeking => self
+                                .try_control_set(Control::Seek(p), Some(Lifecycle::Seeking))
+                                .map(|_| "accepted"),
                             Lifecycle::Ready | Lifecycle::Ended => {
                                 let mut i = self.lock();
                                 if lifecycle == Lifecycle::Ended {
@@ -1171,11 +1185,8 @@ impl Hub {
             },
             "restart" => match lifecycle {
                 Lifecycle::Playing | Lifecycle::Paused | Lifecycle::Seeking => {
-                    match self.try_control(Control::Seek(0)) {
-                        Ok(()) => {
-                            self.lock().lifecycle = Lifecycle::Seeking;
-                            self.try_control(Control::Resume).map(|_| "accepted")
-                        }
+                    match self.try_control_set(Control::Seek(0), Some(Lifecycle::Seeking)) {
+                        Ok(()) => self.try_control(Control::Resume).map(|_| "accepted"),
                         Err(e) => Err(e),
                     }
                 }
@@ -1252,12 +1263,24 @@ impl Hub {
                     CatalogError::Store(_) => "session could not be loaded (see server log)".into(),
                 });
                 if let CatalogError::Store(e) = &e {
-                    eprintln!("simtel serve: load {id} failed: {e}");
+                    // Store errors can contain file paths: log a category only.
+                    eprintln!(
+                        "simtel serve: load {id} failed: {}",
+                        crate::catalog::redact(e)
+                    );
                 }
                 self.broadcast_state(&mut i);
                 return Err(Reject::NotReady);
             }
-            Err(_) => return Err(Reject::Busy),
+            Err(_) => {
+                // The blocking load task failed (panicked): do not leave the
+                // source in Loading without a session.
+                let mut i = self.lock();
+                i.lifecycle = Lifecycle::Error;
+                i.error = Some("session could not be loaded (internal error)".into());
+                self.broadcast_state(&mut i);
+                return Err(Reject::NotReady);
+            }
         };
         let infos: Vec<ChannelInfo> = session.meta.channels.iter().map(channel_info).collect();
         let channels_json = serde_json::to_string(&infos).unwrap_or_else(|_| "[]".into());
@@ -1315,6 +1338,13 @@ impl Hub {
         .map_err(|_| Reject::NotReady)?;
         i.generation += 1;
         let generation = i.generation;
+        let controller = handle.controller();
+        let stop = Arc::new(AtomicBool::new(false));
+        let Ok(pump) = self.spawn_pump(generation, handle, stop.clone()) else {
+            // Spawning the pump thread failed; the engine handle was dropped
+            // (cancelled). Stay Ready rather than claim Playing.
+            return Err(Reject::Busy);
+        };
         self.bump_epoch(&mut i);
         i.headers_seen = 0;
         i.source_connected = true;
@@ -1322,11 +1352,6 @@ impl Hub {
         i.lifecycle = Lifecycle::Playing;
         i.position_ns = pos;
         i.error = None;
-        let controller = handle.controller();
-        let stop = Arc::new(AtomicBool::new(false));
-        let pump = self
-            .spawn_pump(generation, handle, stop.clone())
-            .map_err(|_| Reject::Busy)?;
         i.replay = Some(ActiveReplay {
             controller,
             pump: Some(pump),
@@ -1404,6 +1429,9 @@ impl Hub {
 
     /// Bounded diagnostics snapshot.
     pub fn diagnostics(&self) -> serde_json::Value {
+        // Read /proc before taking the hub lock so the tick is never delayed
+        // by file I/O.
+        let process = crate::diag::process();
         let i = self.lock();
         let channels: Vec<serde_json::Value> = i
             .session
@@ -1462,7 +1490,7 @@ impl Hub {
             "pairing_failures": self.auth.pairing_failures.load(Ordering::Relaxed),
             "auth_sessions": self.auth.session_count(),
             "last_frame_age_ms": i.last_frame.map(|t| t.elapsed().as_millis() as u64),
-            "process": crate::diag::process(),
+            "process": process,
         })
     }
 }

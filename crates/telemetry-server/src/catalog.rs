@@ -271,6 +271,21 @@ impl std::fmt::Display for CatalogError {
     }
 }
 
+/// A log-safe description of a store error: category and I/O kind only,
+/// never file paths or file names (SPEC-002 §5).
+pub fn redact(e: &StoreError) -> String {
+    match e {
+        StoreError::Io { source, .. } => format!("i/o error ({:?})", source.kind()),
+        StoreError::Sql(_) => "database error".into(),
+        StoreError::Json(_) => "metadata parse error".into(),
+        StoreError::Corrupt { session, .. } => format!("corrupt data in session {session}"),
+        StoreError::NotFound(_) => "not found".into(),
+        StoreError::Incompatible(_) => "incompatible store version".into(),
+        StoreError::Locked { .. } => "store locked".into(),
+        _ => "store error".into(),
+    }
+}
+
 struct Cache {
     version: i64,
     items: Arc<Vec<CatalogItem>>,

@@ -24,6 +24,8 @@ use std::sync::Arc;
 use telemetry_core::session::SessionId;
 
 pub const MAX_BODY: usize = 64 * 1024;
+/// Deadline for receiving a complete request body.
+pub const BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const COOKIE: &str = "simtel_session";
 const COOKIE_TLS: &str = "__Host-simtel_session";
 const CSRF_HEADER: &str = "x-simtel-csrf";
@@ -43,6 +45,10 @@ pub struct App {
     pub tls: bool,
     pub lan: bool,
     pub max_clients: usize,
+    /// Session cookie name, scoped to this server's port (cookies are not
+    /// port-specific, so other services on the same host name would
+    /// otherwise receive it and two servers would overwrite each other's).
+    pub cookie: String,
 }
 
 type AppState = State<Arc<App>>;
@@ -53,19 +59,27 @@ pub fn api_err(status: StatusCode, code: &'static str, message: &str) -> Respons
     (status, Json(body)).into_response()
 }
 
-fn cookie_name(app: &App) -> &'static str {
-    if app.tls { COOKIE_TLS } else { COOKIE }
+pub fn cookie_name_for(tls: bool, port: u16) -> String {
+    format!("{}_{port}", if tls { COOKIE_TLS } else { COOKIE })
 }
 
-fn cookie_token<'a>(app: &App, headers: &'a HeaderMap) -> Option<&'a str> {
+fn cookie_name(app: &App) -> &str {
+    &app.cookie
+}
+
+/// The first cookie of our name that names a live session. Several values
+/// can arrive (e.g. one planted by another service on the same host name);
+/// an invalid one must not shadow the real session.
+fn session_from_cookies(app: &App, headers: &HeaderMap) -> Option<SessionView> {
     let name = cookie_name(app);
     for v in headers.get_all(header::COOKIE) {
         let Ok(s) = v.to_str() else { continue };
         for part in s.split(';') {
             if let Some((k, val)) = part.trim().split_once('=')
                 && k == name
+                && let Some(sv) = app.auth.lookup(val)
             {
-                return Some(val);
+                return Some(sv);
             }
         }
     }
@@ -79,7 +93,7 @@ struct Ident {
 }
 
 fn ident(app: &App, headers: &HeaderMap) -> Ident {
-    let session = cookie_token(app, headers).and_then(|t| app.auth.lookup(t));
+    let session = session_from_cookies(app, headers);
     let role = match &session {
         Some(s) => Some(s.role),
         None if !app.auth.pairing_required => Some(Role::Viewer),
@@ -205,6 +219,31 @@ async fn guard(State(app): AppState, req: Request, next: Next) -> Response {
                 );
             }
         }
+        // Buffer request bodies under a whole-body deadline: hyper's
+        // header-read timeout does not cover bodies, and a client that
+        // announces a body and never sends it must not hold a connection slot.
+        let req = if method == Method::POST {
+            let (parts, body) = req.into_parts();
+            match tokio::time::timeout(BODY_TIMEOUT, axum::body::to_bytes(body, MAX_BODY)).await {
+                Ok(Ok(b)) => Request::from_parts(parts, axum::body::Body::from(b)),
+                Ok(Err(_)) => {
+                    break 'check api_err(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "too_large",
+                        "body exceeds 64 KiB or is malformed",
+                    );
+                }
+                Err(_) => {
+                    break 'check api_err(
+                        StatusCode::REQUEST_TIMEOUT,
+                        "timeout",
+                        "request body not received in time",
+                    );
+                }
+            }
+        } else {
+            req
+        };
         next.run(req).await
     };
     let h = resp.headers_mut();
@@ -427,7 +466,10 @@ fn catalog_err(e: CatalogError) -> Response {
     match e {
         CatalogError::NotFound => api_err(StatusCode::NOT_FOUND, "not_found", "session not found"),
         CatalogError::Store(e) => {
-            eprintln!("simtel serve: catalog error: {e}");
+            eprintln!(
+                "simtel serve: catalog error: {}",
+                crate::catalog::redact(&e)
+            );
             api_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "store",
@@ -605,7 +647,17 @@ async fn command(
     let Ok(Json(cmd)) = body else {
         return api_err(StatusCode::BAD_REQUEST, "malformed", "invalid command");
     };
-    let r = app.hub.command(cmd).await;
+    // Run the command in its own task: if the client disconnects and this
+    // handler future is dropped, a command that already changed hub state
+    // (stop, select, play) still runs to completion.
+    let hub = app.hub.clone();
+    let Ok(r) = tokio::spawn(async move { hub.command(cmd).await }).await else {
+        return api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "command failed",
+        );
+    };
     let status = match r.reason {
         None => StatusCode::OK,
         Some("busy") => StatusCode::TOO_MANY_REQUESTS,
