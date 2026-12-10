@@ -276,7 +276,7 @@ struct ReplayArgs {
 struct ServeArgs {
     #[command(flatten)]
     store: StoreArg,
-    /// Listen address (loopback by default; non-loopback needs --lan)
+    /// Listen address (loopback by default; a private LAN address needs --lan)
     #[arg(long, default_value = "127.0.0.1:8080")]
     bind: std::net::SocketAddr,
     /// Explicit LAN mode: pairing required for every browser
@@ -285,6 +285,9 @@ struct ServeArgs {
     /// Permit binding 0.0.0.0/:: in LAN mode (needs --allowed-host)
     #[arg(long)]
     allow_wildcard_bind: bool,
+    /// Permit a LAN-mode bind to a public, CGNAT or link-local address
+    #[arg(long)]
+    allow_non_private_bind: bool,
     /// Extra Host/Origin name accepted, e.g. rig.local:8080 (repeatable)
     #[arg(long = "allowed-host")]
     allowed_hosts: Vec<String>,
@@ -1310,6 +1313,7 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
     cfg.bind = a.bind;
     cfg.lan = a.lan;
     cfg.allow_wildcard_bind = a.allow_wildcard_bind;
+    cfg.allow_non_private_bind = a.allow_non_private_bind;
     cfg.allowed_hosts = a.allowed_hosts;
     cfg.browser_control = a.browser_control;
     cfg.max_clients = a.max_clients;

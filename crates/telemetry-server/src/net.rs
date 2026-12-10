@@ -92,6 +92,7 @@ pub async fn serve(
     app: Router,
     tls: Option<tokio_rustls::TlsAcceptor>,
     max_connections: usize,
+    send_buffer: Option<usize>,
     shutdown: impl Future<Output = ()>,
 ) {
     let sem = Arc::new(Semaphore::new(max_connections));
@@ -120,6 +121,10 @@ pub async fn serve(
             continue;
         };
         let _ = tcp.set_nodelay(true);
+        if let Some(n) = send_buffer {
+            // Test hook (`ServeConfig::socket_send_buffer`); best effort.
+            let _ = socket2::SockRef::from(&tcp).set_send_buffer_size(n);
+        }
         let svc = app
             .clone()
             .map_request(move |mut r: hyper::Request<Incoming>| {

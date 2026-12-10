@@ -26,6 +26,7 @@ rustls = { version = "0.23.48", default-features = false, features = ["ring", "s
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 getrandom = "0.4.4"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+socket2 = "0.6.5"
 
 [lints]
 workspace = true

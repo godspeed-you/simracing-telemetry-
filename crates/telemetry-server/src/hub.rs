@@ -215,6 +215,9 @@ pub struct HubStats {
     pub slow_disconnects: AtomicU64,
     /// Clients dropped because a socket write blocked for the write timeout.
     pub write_timeouts: AtomicU64,
+    /// Times a connection's incoming-message budget ran out and reading
+    /// was paused (`ws::Budget`).
+    pub incoming_throttled: AtomicU64,
     pub clients_rejected: AtomicU64,
     pub reconnects: AtomicU64,
     pub rejects_busy: AtomicU64,
@@ -228,6 +231,8 @@ pub struct HubLimits {
     pub max_clients: usize,
     pub max_channels: usize,
     pub max_session_samples: u64,
+    /// Longest a single WebSocket write may block (see `ws::send`).
+    pub write_timeout: std::time::Duration,
 }
 
 pub struct Hub {
@@ -557,11 +562,14 @@ impl Hub {
                     .reliable_high_water
                     .fetch_max(depth, Ordering::Relaxed);
             }
-            Err(_) => {
+            Err(mpsc::error::TrySendError::Full(_)) => {
                 c.dead = true;
                 self.stats.slow_disconnects.fetch_add(1, Ordering::Relaxed);
                 c.slot.kill(CLOSE_SLOW);
             }
+            // The writer task already ended (socket closed) and unregisters
+            // the client next; not a slow client, so not counted as one.
+            Err(mpsc::error::TrySendError::Closed(_)) => c.dead = true,
         }
     }
 
@@ -1483,6 +1491,7 @@ impl Hub {
             "clients_rejected": st.clients_rejected.load(Ordering::Relaxed),
             "slow_disconnects": st.slow_disconnects.load(Ordering::Relaxed),
             "write_timeouts": st.write_timeouts.load(Ordering::Relaxed),
+            "incoming_throttled": st.incoming_throttled.load(Ordering::Relaxed),
             "control_rejects": {
                 "busy": st.rejects_busy.load(Ordering::Relaxed),
                 "stale_epoch": st.rejects_stale_epoch.load(Ordering::Relaxed),

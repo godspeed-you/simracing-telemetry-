@@ -189,6 +189,72 @@ fn errors_use_exit_code_2() {
     assert_eq!(o.status.code(), Some(2));
 }
 
+/// CR-005: the bind policy is decided before any socket or store is
+/// touched, so it behaves identically on Linux and Windows runners.
+#[test]
+fn serve_bind_policy_is_checked_before_binding() {
+    let t = Tmp::new("bind");
+    let store = t.s("no-store");
+    let serve = |extra: &[&str]| {
+        let mut args = vec!["serve", "--store", store.as_str()];
+        args.extend_from_slice(extra);
+        let o = run(&args);
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    // Refused by policy (exit 2, flag named in the message).
+    for (args, needle) in [
+        (&["--bind", "192.168.1.20:0"][..], "requires --lan"),
+        (
+            &["--lan", "--bind", "8.8.8.8:0"][..],
+            "--allow-non-private-bind",
+        ),
+        (&["--lan", "--bind", "100.64.0.1:0"][..], "CGNAT"),
+        (&["--lan", "--bind", "169.254.1.1:0"][..], "link-local"),
+        (
+            &["--lan", "--bind", "[2a00:1450::1]:0"][..],
+            "--allow-non-private-bind",
+        ),
+        (
+            &["--lan", "--allow-non-private-bind", "--bind", "224.0.0.1:0"][..],
+            "multicast",
+        ),
+        (
+            &["--lan", "--bind", "[::ffff:192.168.1.20]:0"][..],
+            "plain IPv4",
+        ),
+        (
+            &["--allow-non-private-bind"][..],
+            "only meaningful together with --lan",
+        ),
+        (
+            &["--lan", "--bind", "0.0.0.0:0"][..],
+            "--allow-wildcard-bind",
+        ),
+    ] {
+        let (code, err) = serve(args);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.contains(needle), "{args:?}: {err}");
+    }
+    // Accepted by policy: the run proceeds past validation and stops at the
+    // missing store, before any bind (so no such interface is needed).
+    for args in [
+        &["--lan", "--bind", "10.255.255.254:0"][..],
+        &["--lan", "--bind", "[fd00::1234]:0"][..],
+        &["--lan", "--allow-non-private-bind", "--bind", "8.8.8.8:0"][..],
+    ] {
+        let (code, err) = serve(args);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.contains("store"), "{args:?}: {err}");
+        assert!(
+            !err.contains("--lan") && !err.contains("--allow-"),
+            "{args:?}: {err}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn closed_stdout_is_not_a_panic() {

@@ -345,40 +345,99 @@ impl Seen {
 
 /// Read for `dur`, decoding frames against the latest schema.
 pub async fn read_for(ws: &mut Ws, dur: Duration, seen: &mut Seen) {
-    let deadline = tokio::time::Instant::now() + dur;
+    read_until(ws, dur, seen, |_| false).await;
+}
+
+/// Read until `done(seen)` holds (checked after every message), the
+/// socket closes, or `bound` expires. Returns whether `done` held: tests
+/// wait for the event they need instead of a fixed wall-clock window.
+pub async fn read_until(
+    ws: &mut Ws,
+    bound: Duration,
+    seen: &mut Seen,
+    done: impl Fn(&Seen) -> bool,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + bound;
     loop {
+        if done(seen) {
+            return true;
+        }
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() {
-            return;
+            return false;
         }
         match tokio::time::timeout(left, ws.next()).await {
-            Err(_) => return,
-            Ok(None) => return,
-            Ok(Some(Err(_))) => return,
-            Ok(Some(Ok(m))) => match m {
-                Message::Text(t) => {
-                    let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
-                    if v["type"] == "schema" {
-                        seen.channel_count = v["channels"].as_array().unwrap().len() as u32;
-                        seen.epoch = v["epoch"].as_u64().unwrap() as u32;
-                    }
-                    if v["type"] == "state" {
-                        seen.epoch = v["epoch"].as_u64().unwrap() as u32;
-                    }
-                    seen.texts.push(v);
+            Err(_) | Ok(None) | Ok(Some(Err(_))) => return done(seen),
+            Ok(Some(Ok(m))) => {
+                if !record(m, seen) {
+                    return done(seen);
                 }
-                Message::Binary(b) => {
-                    let f = decode_frame(&b, seen.channel_count).expect("valid frame");
-                    seen.frames.push(f);
-                }
-                Message::Close(c) => {
-                    seen.close = c.map(|c| u16::from(c.code));
-                    return;
-                }
-                _ => {}
-            },
+            }
         }
     }
+}
+
+/// Record one message; false on a close frame.
+pub fn record(m: Message, seen: &mut Seen) -> bool {
+    match m {
+        Message::Text(t) => {
+            let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
+            if v["type"] == "schema" {
+                seen.channel_count = v["channels"].as_array().unwrap().len() as u32;
+                seen.epoch = v["epoch"].as_u64().unwrap() as u32;
+            }
+            if v["type"] == "state" {
+                seen.epoch = v["epoch"].as_u64().unwrap() as u32;
+            }
+            seen.texts.push(v);
+        }
+        Message::Binary(b) => {
+            let f = decode_frame(&b, seen.channel_count).expect("valid frame");
+            seen.frames.push(f);
+        }
+        Message::Close(c) => {
+            seen.close = c.map(|c| u16::from(c.code));
+            return false;
+        }
+        _ => {}
+    }
+    true
+}
+
+/// Connect with a small client receive buffer (`SO_RCVBUF`), so that a
+/// client that stops reading fills the TCP window after a few kilobytes
+/// instead of the OS's auto-tuned megabytes.
+pub async fn ws_connect_small_rcvbuf(r: &Running, rcvbuf: u32) -> Ws {
+    let sock = tokio::net::TcpSocket::new_v4().unwrap();
+    sock.set_recv_buffer_size(rcvbuf).unwrap();
+    let tcp = sock.connect(r.addr).await.unwrap();
+    let url = format!("ws://{}/api/v1/stream", r.host);
+    let mut req = url.into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Origin", r.origin.parse().unwrap());
+    tokio_tungstenite::client_async(req, tcp)
+        .await
+        .map(|(s, _)| s)
+        .expect("ws connect")
+}
+
+/// Poll `f` every 20 ms until it returns true or `bound` expires.
+pub async fn eventually(bound: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + bound;
+    loop {
+        if f() {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// `diagnostics[key]` as an integer.
+pub fn diag(r: &Running, key: &str) -> u64 {
+    r.hub.diagnostics()[key].as_u64().unwrap_or(0)
 }
 
 /// Run a future with a watchdog.

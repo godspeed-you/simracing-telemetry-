@@ -4,10 +4,10 @@
 mod common;
 
 use common::*;
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use telemetry_server::protocol::V_VALID;
+use telemetry_server::protocol::{K_PER_FRAME, V_VALID};
 use tokio_tungstenite::tungstenite::Message;
 
 // ------------------------------------------------------------ S05 security
@@ -244,7 +244,10 @@ async fn lan_mode_requires_pairing_roles_and_csrf() {
         // Viewer WebSocket is closed on logout.
         let mut ws = ws_hello(&r, Some(&vcookie), 60, None).await;
         let mut seen = Seen::default();
-        read_for(&mut ws, Duration::from_millis(300), &mut seen).await;
+        read_until(&mut ws, Duration::from_secs(10), &mut seen, |s| {
+            !s.of_type("welcome").is_empty()
+        })
+        .await;
         assert_eq!(seen.of_type("welcome")[0]["role"], "viewer");
         let resp = post(
             &r,
@@ -427,7 +430,13 @@ async fn stream_handshake_and_native_samples_unchanged() {
         )
         .await;
         let mut seen = Seen::default();
-        read_for(&mut ws, Duration::from_secs(3), &mut seen).await;
+        // Wait for 180 frames (~3 s at 60 Hz) rather than for a fixed
+        // window, so a slow host delays the test instead of failing it.
+        let got = read_until(&mut ws, Duration::from_secs(20), &mut seen, |s| {
+            s.frames.len() >= 180
+        })
+        .await;
+        assert!(got, "{} frames before the bound", seen.frames.len());
         // Order: welcome, state, schema, snapshot before any frame.
         let types: Vec<&str> = seen
             .texts
@@ -441,12 +450,7 @@ async fn stream_handshake_and_native_samples_unchanged() {
         assert_eq!(schema["subscribed"].as_array().unwrap().len(), 3);
         assert_eq!(seen.of_type("state")[0]["mode"], "replay");
         assert_eq!(seen.of_type("state")[0]["synthetic"], true);
-        // ~60 Hz frames, ascending sequence.
-        assert!(
-            seen.frames.len() >= 120,
-            "{} frames in 3 s",
-            seen.frames.len()
-        );
+        // Ascending sequence.
         for w in seen.frames.windows(2) {
             assert!(w[1].frame.seq > w[0].frame.seq);
         }
@@ -473,39 +477,58 @@ async fn stream_handshake_and_native_samples_unchanged() {
             }
         }
         assert_eq!(by_ch.len(), 3, "{by_ch:?}");
-        // At 1x, 200 Hz fits in K per frame: no decimation and all samples.
-        // A tick delayed by host contention (parallel tests on a small CI
-        // runner) may legitimately carry > K samples; it is then flagged as
-        // decimated, never silent. Allow that only for a few frames.
-        let sus = fx
-            .data
-            .channels
-            .iter()
-            .position(|c| c.descriptor.id == "motec.SUS_TRAVEL_LF")
-            .unwrap() as u32;
-        let decimated = seen
-            .frames
-            .iter()
-            .filter(|f| f.frame.blocks.iter().any(|b| b.decimated))
-            .count();
-        assert!(
-            decimated * 20 <= seen.frames.len(),
-            "{decimated} of {} frames decimated at 1x",
-            seen.frames.len()
-        );
-        let n_sus = by_ch[&sus];
-        assert!(
-            (400..=700).contains(&n_sus),
-            "{n_sus} 200 Hz samples in ~3 s"
-        );
-        // A 20 Hz channel is not shown as 60 Hz: ~20 samples/s only.
-        let gear = fx
-            .data
-            .channels
-            .iter()
-            .position(|c| c.descriptor.id == "motec.GEAR")
-            .unwrap() as u32;
-        assert!(by_ch[&gear] <= 75, "{}", by_ch[&gear]);
+        // Decimation happens only when a block stands for more than K
+        // samples, is always flagged, and never sends more than K points.
+        let mut decimated = 0usize;
+        for f in &seen.frames {
+            for b in &f.frame.blocks {
+                assert!(b.samples.len() <= K_PER_FRAME);
+                assert_eq!(b.decimated, b.represented as usize > b.samples.len());
+                if b.decimated {
+                    decimated += 1;
+                    assert!(b.represented as usize > K_PER_FRAME, "{}", b.represented);
+                }
+            }
+        }
+        // Exact accounting (CR-004): over every run of consecutive frames,
+        // the blocks of a channel represent exactly the stored samples of
+        // its time span; nothing lost, duplicated or invented (a 20 Hz
+        // channel is not shown as 60 Hz, a 200 Hz one is not thinned).
+        // This holds however late a tick is, unlike a sample-rate window.
+        for ch in by_ch.keys().copied() {
+            let stored = &fx.data.channels[ch as usize];
+            let mut accounted = 0usize;
+            for run in seen.frames.chunk_by(|a, b| b.frame.seq == a.frame.seq + 1) {
+                let blocks: Vec<_> = run
+                    .iter()
+                    .filter_map(|f| f.frame.blocks.iter().find(|b| b.channel == ch))
+                    .collect();
+                let Some(a) = blocks.iter().position(|b| !b.decimated) else {
+                    continue;
+                };
+                let z = blocks.iter().rposition(|b| !b.decimated).unwrap();
+                if a == z {
+                    continue;
+                }
+                let t0 = blocks[a].samples[0].t_ns;
+                let t1 = blocks[z].samples.last().unwrap().t_ns;
+                let i0 = stored.timestamps.first_at_or_after(t0, stored.len());
+                let i1 = stored.timestamps.first_at_or_after(t1, stored.len());
+                let represented: u32 = blocks[a..=z].iter().map(|b| b.represented).sum();
+                assert_eq!(
+                    represented as usize,
+                    i1 - i0 + 1,
+                    "channel {ch}: frames {}..{}",
+                    run[0].frame.seq,
+                    run[run.len() - 1].frame.seq
+                );
+                accounted += represented as usize;
+            }
+            assert!(accounted > 0, "channel {ch} never accounted");
+        }
+        // How often a late tick made a 1x block exceed K is a host property
+        // (measured by the benchmarks), reported here, not asserted.
+        eprintln!("decimated blocks at 1x: {decimated}");
         r.stop().await;
     })
     .await;
@@ -596,6 +619,14 @@ async fn fanout_slow_client_does_not_stall_healthy_clients() {
         assert_eq!(s6.close, Some(4429));
         assert_eq!(s6.of_type("error")[0]["code"], "too_many_clients");
         let pos0 = r.hub.state_value()["position_ns"].as_i64().unwrap();
+        let produced = |r: &Running| {
+            let d = r.hub.diagnostics();
+            [
+                d["frames"]["60"].as_u64().unwrap(),
+                d["frames"]["30"].as_u64().unwrap(),
+            ]
+        };
+        let p0 = produced(&r);
         let t0 = Instant::now();
         let mut results = Vec::new();
         let tasks: Vec<_> = healthy
@@ -612,21 +643,26 @@ async fn fanout_slow_client_does_not_stall_healthy_clients() {
             results.push(t.await.unwrap());
         }
         let el = t0.elapsed().as_secs_f64();
+        let p1 = produced(&r);
         let pos1 = r.hub.state_value()["position_ns"].as_i64().unwrap();
-        // Source keeps progressing (~1x) despite the slow client.
+        // Source keeps progressing (~1x) despite the slow client. The replay
+        // is paced by its own clock, so only a blocked source falls far
+        // behind; 0.8 leaves room for start-up and scheduling delay.
         let advanced = (pos1 - pos0) as f64 / 1e9;
         assert!(
             advanced > 0.8 * el,
             "source advanced {advanced:.2} s in {el:.2} s"
         );
         for (k, s) in results.iter().enumerate() {
-            let rate = if k == 2 { 30.0 } else { 60.0 };
-            let skip = s.frames.len().min(10);
-            let n = s.frames.len() - skip;
-            let fps = n as f64 / (el - 0.2);
+            // Compared with the frames the hub actually produced in the
+            // window (CR-004), not with the nominal rate: a late ticker on a
+            // loaded host lowers both, a stalled fan-out only the received.
+            let r_idx = usize::from(k == 2);
+            let made = (p1[r_idx] - p0[r_idx]) as f64;
+            let got = s.frames.len() as f64;
             assert!(
-                fps >= 0.9 * rate,
-                "client {k}: {fps:.1} fps, expected >= 90% of {rate}"
+                got >= 0.9 * made - 2.0,
+                "client {k}: received {got} of {made} produced frames"
             );
             // Sequence gaps only from replacement; healthy clients have none or few.
             let gaps: u64 = s
@@ -748,7 +784,11 @@ async fn replay_controls_epochs_and_staleness() {
         let resp = cmd(&r, &op, serde_json::json!({"id":"k1","op":"seek","session_id":fx.session,"epoch":epoch,"position_ns":target})).await;
         assert_eq!(resp.json()["result"], "accepted", "{}", resp.body);
         let before = seen.frames.len();
-        read_for(&mut ws, Duration::from_millis(1500), &mut seen).await;
+        let ok = read_until(&mut ws, Duration::from_secs(15), &mut seen, |s| {
+            s.frames[before..].iter().filter(|f| u64::from(f.frame.epoch) > epoch).count() >= 10
+        })
+        .await;
+        assert!(ok, "no frames of the seek epoch");
         let new_epoch = seen.of_type("state").last().unwrap()["epoch"].as_u64().unwrap() as u32;
         assert!(u64::from(new_epoch) > epoch);
         let after: Vec<_> = seen.frames[before..].iter().filter(|f| f.frame.epoch == new_epoch).collect();
@@ -777,11 +817,10 @@ async fn replay_controls_epochs_and_staleness() {
         let resp = cmd(&r, &op, serde_json::json!({"id":"re","op":"resume","session_id":fx.session,"epoch":new_epoch})).await;
         assert_eq!(resp.status, 200, "{}", resp.body);
         let mut rs = Seen { channel_count: seen.channel_count, epoch: new_epoch, ..Seen::default() };
-        read_for(&mut ws, Duration::from_secs(1), &mut rs).await;
+        // Frames keep flowing after resume at 5x.
+        let ok = read_until(&mut ws, Duration::from_secs(15), &mut rs, |s| s.frames.len() > 30).await;
+        assert!(ok, "{} frames after resume", rs.frames.len());
         assert_eq!(r.hub.state_value()["speed"], 5.0);
-        // At 5x, 60 Hz channels exceed nothing but G_LAT invalid samples
-        // around t=10 s are not in this window; frames keep flowing.
-        assert!(rs.frames.len() > 30);
         // Stop: back to ready at 0, new generation.
         let g0 = r.hub.state_value()["generation"].as_u64().unwrap();
         let t = Instant::now();
@@ -993,12 +1032,15 @@ async fn subscribe_changes_channels_and_rate() {
         .await
         .unwrap();
         let mut s2 = Seen { channel_count: seen.channel_count, ..Seen::default() };
-        read_for(&mut ws, Duration::from_secs(2), &mut s2).await;
+        let ok = read_until(&mut ws, Duration::from_secs(15), &mut s2, |s| {
+            s.frames.iter().filter(|f| f.frame.rate_hz == 30).count() >= 45
+        })
+        .await;
+        assert!(ok, "30 Hz frames after the subscription change");
         let schema = s2.of_type("schema");
         assert_eq!(schema.len(), 1);
         assert_eq!(schema[0]["subscribed"].as_array().unwrap().len(), 2);
         let late: Vec<_> = s2.frames.iter().filter(|f| f.frame.rate_hz == 30).collect();
-        assert!(late.len() >= 45, "{}", late.len());
         let speed = fx.data.channels.iter().position(|c| c.descriptor.id == "motec.SPEED").unwrap() as u32;
         for f in &late {
             assert!(f.frame.blocks.iter().all(|b| b.channel != speed));
@@ -1006,7 +1048,7 @@ async fn subscribe_changes_channels_and_rate() {
         // Ping/pong for clock correlation.
         ws.send(Message::Text("{\"type\":\"ping\",\"nonce\":7}".into())).await.unwrap();
         let mut s3 = Seen { channel_count: seen.channel_count, ..Seen::default() };
-        read_for(&mut ws, Duration::from_millis(500), &mut s3).await;
+        read_until(&mut ws, Duration::from_secs(10), &mut s3, |s| !s.of_type("pong").is_empty()).await;
         assert_eq!(s3.of_type("pong")[0]["nonce"], 7);
         r.stop().await;
     })
@@ -1044,9 +1086,12 @@ async fn source_switch_and_shutdown_under_load_with_stuck_clients() {
             .unwrap();
         let mut ws = ws_hello(&r, None, 60, None).await;
         let mut seen = Seen::default();
-        read_for(&mut ws, Duration::from_millis(1500), &mut seen).await;
+        assert!(
+            read_until(&mut ws, Duration::from_secs(15), &mut seen, |s| s.frames.len() > 50).await,
+            "{} frames",
+            seen.frames.len()
+        );
         let old_epoch = seen.epoch;
-        assert!(seen.frames.len() > 50, "{}", seen.frames.len());
         // Source switch while playing.
         let g0 = r.hub.state_value()["generation"].as_u64().unwrap();
         let resp = cmd(&r, &op, serde_json::json!({"id":"sw","op":"select","session_id":other})).await;
@@ -1058,7 +1103,15 @@ async fn source_switch_and_shutdown_under_load_with_stuck_clients() {
         assert_eq!(resp.json()["state"]["lifecycle"], "playing", "{}", resp.body);
         let mark = seen.frames.len();
         let texts_mark = seen.texts.len();
-        read_for(&mut ws, Duration::from_millis(1500), &mut seen).await;
+        // Wait until the play command's epoch is announced and 30 frames of
+        // it have arrived (opening the new source may take a while on a
+        // loaded host; a fixed 1.5 s window made this test flaky).
+        let play_epoch = resp.json()["state"]["epoch"].as_u64().unwrap() as u32;
+        let ok = read_until(&mut ws, Duration::from_secs(20), &mut seen, |s| {
+            s.frames[mark..].iter().filter(|f| f.frame.epoch >= play_epoch).count() >= 30
+        })
+        .await;
+        assert!(ok, "no frames of epoch {play_epoch} after the switch");
         // A new schema for the new source arrives before its frames, and
         // no frame of the old epoch follows it.
         let schema_idx = seen.texts[texts_mark..]
@@ -1091,8 +1144,8 @@ async fn source_switch_and_shutdown_under_load_with_stuck_clients() {
         }
         assert!(limited > 0);
         let mut more = Seen { channel_count: seen.channel_count, epoch: new_epoch, ..Seen::default() };
-        read_for(&mut ws, Duration::from_millis(1000), &mut more).await;
-        assert!(more.frames.len() >= 45, "{}", more.frames.len());
+        let ok = read_until(&mut ws, Duration::from_secs(15), &mut more, |s| s.frames.len() >= 45).await;
+        assert!(ok, "stream blocked after the command burst: {}", more.frames.len());
         assert!(r.hub.state_value()["position_ns"].as_i64().unwrap() > pos0);
         assert!(stuck.slot.replaced.load(std::sync::atomic::Ordering::Relaxed) > 50);
         // Shutdown with the stuck clients still attached is bounded.
@@ -1143,6 +1196,415 @@ async fn body_deadline_and_planted_cookie() {
             get(&r, "/api/v1/sessions", Some(&format!("{name}={}", "0".repeat(64)))).await.status,
             401
         );
+        r.stop().await;
+    })
+    .await;
+}
+
+// ------------------------------- CR-010 write timeout, CR-011 incoming load
+
+/// Frames the hub produced so far at 60 and 30 Hz.
+fn produced(r: &Running) -> [u64; 2] {
+    let d = r.hub.diagnostics();
+    [
+        d["frames"]["60"].as_u64().unwrap(),
+        d["frames"]["30"].as_u64().unwrap(),
+    ]
+}
+
+/// A reader task that records everything until `stop` is set (checked
+/// after every message; frames arrive at 60 Hz) or the socket closes.
+fn reader(
+    mut ws: Ws,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> tokio::task::JoinHandle<(Ws, Seen)> {
+    tokio::spawn(async move {
+        let mut s = Seen::default();
+        read_until(&mut ws, Duration::from_secs(60), &mut s, |_| {
+            stop.load(std::sync::atomic::Ordering::SeqCst)
+        })
+        .await;
+        (ws, s)
+    })
+}
+
+fn seq_gaps(s: &Seen) -> u64 {
+    s.frames
+        .windows(2)
+        .map(|w| w[1].frame.seq.saturating_sub(w[0].frame.seq + 1))
+        .sum()
+}
+
+/// CR-010: a client whose socket stays blocked is dropped after the write
+/// timeout, counted exactly once, and releases its client slot, while
+/// healthy clients, the replay, reconnection and shutdown are unaffected.
+/// Real TCP sockets; the kernel buffering is bounded by a small server
+/// `SO_SNDBUF` and client `SO_RCVBUF`, so the block is reached in
+/// milliseconds instead of after megabytes of auto-tuned buffers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn write_timeout_drops_blocked_client_and_releases_it() {
+    watchdog(90, async {
+        let fx = fixture(60);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        cfg.autoplay = true;
+        cfg.max_clients = 2;
+        cfg.write_timeout = Duration::from_millis(500);
+        cfg.socket_send_buffer = Some(4096);
+        let r = start(cfg).await;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let healthy = reader(ws_hello(&r, None, 60, None).await, stop.clone());
+        assert!(eventually(Duration::from_secs(10), || r.hub.client_count() == 1).await);
+        let p0 = produced(&r);
+        let pos0 = r.hub.state_value()["position_ns"].as_i64().unwrap();
+        let t0 = Instant::now();
+        // The blocked client: all channels at 60 Hz, never reads. Its socket
+        // stays open (not dropped) until the end of the test.
+        let mut blocked = ws_connect_small_rcvbuf(&r, 4096).await;
+        let hello = serde_json::json!({"type":"hello","protocols":[1],"rate_hz":60});
+        blocked
+            .send(Message::Text(hello.to_string().into()))
+            .await
+            .unwrap();
+        assert!(
+            eventually(Duration::from_secs(20), || diag(&r, "write_timeouts") >= 1).await,
+            "blocked client was never timed out"
+        );
+        let detected = t0.elapsed();
+        // Its slot and hub entry are released ...
+        assert!(
+            eventually(Duration::from_secs(5), || r.hub.client_count() == 1).await,
+            "{} clients",
+            r.hub.client_count()
+        );
+        // ... it is counted exactly once (and stays so) ...
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(diag(&r, "write_timeouts"), 1);
+        // ... and the freed slot admits a new client (max_clients = 2).
+        let mut again = ws_hello(&r, None, 60, None).await;
+        let mut sa = Seen::default();
+        let ok = read_until(&mut again, Duration::from_secs(10), &mut sa, |s| {
+            s.frames.len() >= 30
+        })
+        .await;
+        assert!(
+            ok && sa.close.is_none(),
+            "reconnect: {:?} {}",
+            sa.close,
+            sa.frames.len()
+        );
+        // The healthy client kept its cadence and the replay kept going.
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (_h, hs) = healthy.await.unwrap();
+        let el = t0.elapsed().as_secs_f64();
+        let made = (produced(&r)[0] - p0[0]) as f64;
+        assert!(hs.close.is_none(), "{:?}", hs.close);
+        assert!(
+            hs.frames.len() as f64 >= 0.9 * made - 2.0,
+            "healthy client received {} of {made}",
+            hs.frames.len()
+        );
+        assert!(seq_gaps(&hs) <= 5, "{} skipped frames", seq_gaps(&hs));
+        let advanced = (r.hub.state_value()["position_ns"].as_i64().unwrap() - pos0) as f64 / 1e9;
+        assert!(
+            advanced > 0.8 * el,
+            "source advanced {advanced:.2} s in {el:.2} s"
+        );
+        eprintln!(
+            "write timeout detected after {:.2} s; slow_disconnects {}",
+            detected.as_secs_f64(),
+            diag(&r, "slow_disconnects")
+        );
+        // Shutdown stays within its deadline with the blocked socket open.
+        let t = Instant::now();
+        let rep = r.stop().await;
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(rep.replay_stopped);
+        assert_eq!(rep.clients_left, 0);
+        drop(blocked);
+    })
+    .await;
+}
+
+/// Send `make(k)` for k = 0, 1, ... as fast as the connection accepts
+/// for `dur`, while recording everything received until `dur + tail`.
+async fn flood(
+    ws: Ws,
+    dur: Duration,
+    tail: Duration,
+    make: impl Fn(u32) -> String + Send + 'static,
+) -> (u32, Seen) {
+    let (mut tx, mut rx) = ws.split();
+    let deadline = tokio::time::Instant::now() + dur;
+    let sender = tokio::spawn(async move {
+        let mut k = 0u32;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(left, tx.send(Message::Text(make(k).into()))).await {
+                Ok(Ok(())) => k += 1,
+                _ => break,
+            }
+        }
+        (k, tx)
+    });
+    let mut seen = Seen::default();
+    let end = deadline + tail;
+    loop {
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(left, rx.next()).await {
+            Ok(Some(Ok(m))) => {
+                if !record(m, &mut seen) {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    let (k, _tx) = sender.await.unwrap();
+    (k, seen)
+}
+
+/// CR-011: sustained ping and subscribe floods are bounded by the
+/// per-connection budget (reading pauses; nothing is dropped, reordered or
+/// closed), the flooding client still receives its own frames, healthy
+/// clients and the replay are unaffected, and malformed input is still
+/// rejected while throttled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn incoming_floods_are_bounded_and_fair() {
+    watchdog(120, async {
+        let fx = fixture(60);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        cfg.autoplay = true;
+        let r = start(cfg).await;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let healthy = reader(ws_hello(&r, None, 30, None).await, stop.clone());
+        let pinger = ws_hello(&r, None, 60, Some(vec!["motec.SPEED"])).await;
+        let subber = ws_hello(&r, None, 60, None).await;
+        assert!(eventually(Duration::from_secs(10), || r.hub.client_count() == 3).await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let p0 = produced(&r);
+        let pos0 = r.hub.state_value()["position_ns"].as_i64().unwrap();
+        let t0 = Instant::now();
+        let dur = Duration::from_secs(4);
+        let tail = Duration::from_secs(1);
+        let ping = tokio::spawn(flood(pinger, dur, tail, |k| {
+            format!("{{\"type\":\"ping\",\"nonce\":{k}}}")
+        }));
+        let sets = ["[\"motec.SPEED\"]", "[\"motec.SPEED\",\"motec.RPMS\"]"];
+        let sub = tokio::spawn(flood(subber, dur, tail, move |k| {
+            format!(
+                "{{\"type\":\"subscribe\",\"channels\":{},\"rate_hz\":60}}",
+                sets[(k % 2) as usize]
+            )
+        }));
+        let (pings_sent, ps) = ping.await.unwrap();
+        let (subs_sent, ss) = sub.await.unwrap();
+        let el = t0.elapsed().as_secs_f64();
+        let made = produced(&r);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (_h, hs) = healthy.await.unwrap();
+        let budget = telemetry_server::IN_BURST + telemetry_server::IN_RATE * el;
+        // Neither flooder was closed; both were throttled.
+        assert!(ps.close.is_none() && ss.close.is_none(), "{:?} {:?}", ps.close, ss.close);
+        assert!(diag(&r, "incoming_throttled") >= 2);
+        assert_eq!(diag(&r, "slow_disconnects"), 0);
+        // Processing is bounded by the budget: 1 token per ping, 4 per
+        // subscribe (each answered by one pong / one schema + snapshot).
+        let pongs: Vec<u64> = ps
+            .of_type("pong")
+            .iter()
+            .map(|p| p["nonce"].as_u64().unwrap())
+            .collect();
+        assert!(pings_sent as usize > pongs.len(), "{pings_sent} sent, {} answered", pongs.len());
+        assert!((pongs.len() as f64) <= budget + 1.0, "{} pongs > budget {budget:.0}", pongs.len());
+        assert!(pongs.len() >= 32, "{} pongs", pongs.len());
+        // Nothing dropped or reordered: pongs answer pings 0, 1, 2, ... in order.
+        assert!(pongs.iter().enumerate().all(|(i, &n)| n == i as u64), "{pongs:?}");
+        let schemas = ss.of_type("schema").len();
+        assert!(subs_sent as usize > schemas, "{subs_sent} sent, {schemas} schemas");
+        assert!(schemas as f64 <= budget / 4.0 + 2.0, "{schemas} schemas > {:.0}", budget / 4.0);
+        assert_eq!(ss.of_type("snapshot").len(), schemas);
+        // Fairness: each flooder still received the frames the hub made.
+        let made60 = (made[0] - p0[0]) as f64;
+        let made30 = (made[1] - p0[1]) as f64;
+        for (name, s) in [("pinger", &ps), ("subscriber", &ss)] {
+            assert!(
+                s.frames.len() as f64 >= 0.9 * made60 - 2.0,
+                "{name} received {} of {made60} frames",
+                s.frames.len()
+            );
+        }
+        assert!(hs.close.is_none());
+        assert!(
+            hs.frames.len() as f64 >= 0.9 * made30 - 2.0,
+            "healthy client received {} of {made30}",
+            hs.frames.len()
+        );
+        assert!(seq_gaps(&hs) <= 3, "{} skipped frames", seq_gaps(&hs));
+        let advanced = (r.hub.state_value()["position_ns"].as_i64().unwrap() - pos0) as f64 / 1e9;
+        assert!(advanced > 0.8 * el, "source advanced {advanced:.2} s in {el:.2} s");
+        eprintln!(
+            "flood {el:.1} s: {pings_sent} pings -> {} pongs; {subs_sent} subscribes -> {schemas} schemas; \
+             throttled {}; frames pinger {} subscriber {} healthy {} (made {made60}/{made30})",
+            pongs.len(),
+            diag(&r, "incoming_throttled"),
+            ps.frames.len(),
+            ss.frames.len(),
+            hs.frames.len()
+        );
+
+        // Malformed and oversized input is still rejected while throttled.
+        let mut bad = ws_hello(&r, None, 60, None).await;
+        for k in 0..200u32 {
+            let _ = bad
+                .send(Message::Text(format!("{{\"type\":\"ping\",\"nonce\":{k}}}").into()))
+                .await;
+        }
+        let _ = bad.send(Message::Text("not json".into())).await;
+        let mut sb = Seen::default();
+        read_until(&mut bad, Duration::from_secs(30), &mut sb, |_| false).await;
+        assert_eq!(sb.close, Some(4400), "malformed after flood");
+        let mut big = ws_hello(&r, None, 60, None).await;
+        let huge = format!("{{\"type\":\"ping\",\"nonce\":1,\"x\":\"{}\"}}", "x".repeat(70_000));
+        let _ = big.send(Message::Text(huge.into())).await;
+        let mut sg = Seen::default();
+        read_until(&mut big, Duration::from_secs(10), &mut sg, |_| false).await;
+        // The transport limit (64 KiB) ends the connection: either a 4400
+        // close or an abrupt end, never a processed message.
+        assert!(sg.of_type("pong").is_empty());
+        // Every closed flooder released its hub entry; only the healthy
+        // client is left.
+        assert!(
+            eventually(Duration::from_secs(10), || r.hub.client_count() == 1).await,
+            "{} clients",
+            r.hub.client_count()
+        );
+        r.stop().await;
+    })
+    .await;
+}
+
+/// CR-011: logout and shutdown reach a connection that is flooding and
+/// throttled, within their usual bounds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn logout_and_shutdown_under_incoming_flood() {
+    watchdog(90, async {
+        let fx = fixture(60);
+        let mut cfg = lan_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        cfg.autoplay = true;
+        let r = start(cfg).await;
+        let (vcookie, vcsrf) = pair(&r, r.codes.viewer.as_deref().unwrap()).await;
+        let (wcookie, _) = pair(&r, r.codes.viewer.as_deref().unwrap()).await;
+        let victim = ws_hello(&r, Some(&vcookie), 60, None).await;
+        let other = ws_hello(&r, Some(&wcookie), 60, None).await;
+        let flooding = tokio::spawn(flood(
+            victim,
+            Duration::from_secs(30),
+            Duration::ZERO,
+            |k| format!("{{\"type\":\"ping\",\"nonce\":{k}}}"),
+        ));
+        let flooding2 = tokio::spawn(flood(other, Duration::from_secs(30), Duration::ZERO, |k| {
+            format!("{{\"type\":\"ping\",\"nonce\":{k}}}")
+        }));
+        // Let the budget run dry first.
+        assert!(
+            eventually(Duration::from_secs(10), || diag(&r, "incoming_throttled")
+                >= 2)
+            .await
+        );
+        let t = Instant::now();
+        let resp = post(
+            &r,
+            "/api/v1/auth/logout",
+            "{}",
+            Some(&vcookie),
+            Some(&vcsrf),
+        )
+        .await;
+        assert_eq!(resp.status, 200);
+        let (_, vs) = flooding.await.unwrap();
+        let closed_after = t.elapsed();
+        assert_eq!(vs.close, Some(4401), "logged-out flooder");
+        // The close is driven by the writer side, not by reading, so a
+        // throttled connection sees it as fast as an idle one.
+        assert!(closed_after < Duration::from_secs(3), "{closed_after:?}");
+        eprintln!("logout close after {closed_after:?}");
+        // Shutdown while the second connection is still flooding.
+        let t = Instant::now();
+        let rep = r.stop().await;
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(rep.replay_stopped);
+        assert_eq!(rep.clients_left, 0);
+        let (_, os) = flooding2.await.unwrap();
+        assert!(
+            os.close == Some(1001) || os.close.is_none(),
+            "{:?}",
+            os.close
+        );
+    })
+    .await;
+}
+
+/// Found by the CR-004 repetition runs (1 of 28): a client whose writer
+/// already ended (socket closed) but is not yet unregistered was counted as
+/// a slow client when a reliable message arrived in that window. Only a
+/// full reliable queue is a slow client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closed_writer_is_not_counted_as_slow() {
+    watchdog(30, async {
+        let fx = fixture(20);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        cfg.autoplay = true;
+        let r = start(cfg).await;
+        let gone = r
+            .hub
+            .register(
+                60,
+                telemetry_server::auth::Role::Viewer,
+                None,
+                None,
+                std::sync::Arc::from("{\"type\":\"welcome\"}"),
+            )
+            .unwrap();
+        let (id, slot) = (gone.id, gone.slot.clone());
+        drop(gone); // the writer's receiver is gone, as after a socket error
+        for _ in 0..40 {
+            let _ = r.hub.subscribe(id, None, None);
+        }
+        // Heartbeats (1 s) also hit the closed queue.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(diag(&r, "slow_disconnects"), 0);
+        assert_eq!(slot.close.load(std::sync::atomic::Ordering::SeqCst), 0);
+        r.hub.unregister(id);
+        // A full queue still is a slow client (control).
+        let stuck = r
+            .hub
+            .register(
+                60,
+                telemetry_server::auth::Role::Viewer,
+                None,
+                None,
+                std::sync::Arc::from("{\"type\":\"welcome\"}"),
+            )
+            .unwrap();
+        for _ in 0..20 {
+            let _ = r.hub.subscribe(stuck.id, None, None);
+        }
+        assert_eq!(diag(&r, "slow_disconnects"), 1);
+        assert_eq!(
+            stuck.slot.close.load(std::sync::atomic::Ordering::SeqCst),
+            4408
+        );
+        r.hub.unregister(stuck.id);
         r.stop().await;
     })
     .await;

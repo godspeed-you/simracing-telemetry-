@@ -16,7 +16,9 @@ mod net;
 pub mod protocol;
 mod ws;
 
-pub use config::{ConfigError, HostPolicy, ServeConfig, TlsFiles};
+pub use config::{AddrClass, ConfigError, HostPolicy, ServeConfig, TlsFiles};
+/// Incoming-message budget per WebSocket connection (tokens, tokens/s).
+pub use ws::{IN_BURST, IN_RATE};
 
 use auth::{Auth, PairingCodes};
 use catalog::Catalog;
@@ -73,6 +75,7 @@ pub struct Server {
     codes: PairingCodes,
     warnings: Vec<String>,
     max_connections: usize,
+    socket_send_buffer: Option<usize>,
 }
 
 impl std::fmt::Debug for Server {
@@ -107,6 +110,7 @@ impl Server {
                 max_clients: cfg.max_clients,
                 max_channels: cfg.max_channels,
                 max_session_samples: cfg.max_session_samples,
+                write_timeout: cfg.write_timeout,
             },
         );
         hub.set_initial_speed(cfg.initial_speed);
@@ -122,6 +126,16 @@ impl Server {
                  Use only on a trusted home network, or configure --tls-cert/--tls-key."
                     .into(),
             );
+        }
+        if matches!(
+            config::classify(cfg.bind.ip()),
+            config::AddrClass::Public | config::AddrClass::Shared | config::AddrClass::LinkLocal
+        ) {
+            warnings.push(format!(
+                "listening on non-private address {} (--allow-non-private-bind); make sure a firewall \
+                 restricts who can reach this port",
+                cfg.bind.ip()
+            ));
         }
         if cfg.bind.ip().is_unspecified() {
             warnings.push(
@@ -151,6 +165,7 @@ impl Server {
             codes,
             warnings,
             max_connections: cfg.max_connections,
+            socket_send_buffer: cfg.socket_send_buffer,
         })
     }
 
@@ -203,6 +218,7 @@ impl Server {
             router,
             self.tls,
             self.max_connections,
+            self.socket_send_buffer,
             shutdown,
         )
         .await;
