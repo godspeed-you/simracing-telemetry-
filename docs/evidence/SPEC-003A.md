@@ -76,7 +76,7 @@ every real-data question (no position channel, no independent timing).
 | Research tool | `cargo fmt --check` and `cargo clippy --release --offline -j4 -- -D warnings` on `research/ld-dump` | exit 0 (fmt failed once on the first run; the tool was formatted and re-checked, output unchanged) |
 | Frontend | `npm ci --ignore-scripts`, `npm run check`, `npm run lint`, `npm test`, `npm run build`, `npm run licenses` | all exit 0; svelte-check 348 files 0 errors 0 warnings; 58 vitest passed; JS 178.48 kB; no MPL markers in `dist/` |
 | Research tests | `python3 -m unittest discover -s tests` | 28 passed |
-| Playwright e2e, Windows | not run locally: no product code, web code or server code changed. They run in CI on push (`spec-*/**`) | see the CI run recorded in STATE.md |
+| Playwright e2e, Windows | not run locally: no product code, web code or server code changed. They run in CI on push (`spec-*/**`) | CI run 48676294068 on `e2298bb`: all 7 jobs passed on the first attempt (linux fmt/clippy/test, web, windows clippy/test, cargo-deny, e2e Chromium + WebKit smoke, Linux and Windows packaging) |
 
 The only change outside `research/` and `docs/` is `Cargo.toml`
 (`exclude = [..., "research/ld-dump"]`) and one `.gitignore` line
