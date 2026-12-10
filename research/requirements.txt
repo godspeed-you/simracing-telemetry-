@@ -1,0 +1,9 @@
+# SPEC-003A research only. Not used by simtel and never shipped.
+# numpy: BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (wheel metadata)
+# matplotlib: Matplotlib License (PSF-based, BSD-compatible); figures only
+numpy==2.4.6
+matplotlib==3.10.9
+# Transitive (matplotlib), as installed on think3: contourpy (BSD-3-Clause),
+# cycler (BSD-3-Clause), fonttools (MIT), kiwisolver (BSD-3-Clause),
+# packaging (Apache-2.0 OR BSD-2-Clause), pillow (HPND), pyparsing (MIT),
+# python-dateutil (Apache-2.0 / BSD-3-Clause), six (MIT). All permissive.

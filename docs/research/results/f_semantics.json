@@ -1,0 +1,213 @@
+{
+ "abs_active_while_brake_gt5pct_frac_median": 1.0,
+ "aux_channels": {
+  "ABS": {
+   "distinct_values_total": 2,
+   "integer_valued": true,
+   "median_frac_nonzero": 0.0065632458233890216,
+   "recordings": 27
+  },
+  "AERO_BALANCE": {
+   "distinct_values_total": 1350,
+   "integer_valued": false,
+   "median_frac_nonzero": 1.0,
+   "recordings": 27
+  },
+  "AIR_TEMP": {
+   "distinct_values_total": 350,
+   "integer_valued": false,
+   "median_frac_nonzero": 1.0,
+   "recordings": 27
+  },
+  "CLUTCH": {
+   "distinct_values_total": 85,
+   "integer_valued": true,
+   "median_frac_nonzero": 0.1970899470899471,
+   "recordings": 27
+  },
+  "GEAR": {
+   "distinct_values_total": 8,
+   "integer_valued": true,
+   "median_frac_nonzero": 0.9533107886985928,
+   "recordings": 27
+  },
+  "LSD_PRELOAD": {
+   "distinct_values_total": 4,
+   "integer_valued": true,
+   "median_frac_nonzero": 1.0,
+   "recordings": 20
+  },
+  "ROAD_TEMP": {
+   "distinct_values_total": 1,
+   "integer_valued": true,
+   "median_frac_nonzero": 1.0,
+   "recordings": 27
+  },
+  "TC": {
+   "distinct_values_total": 2,
+   "integer_valued": true,
+   "median_frac_nonzero": 0.00992063492063492,
+   "recordings": 27
+  }
+ },
+ "complete_laps": [
+  {
+   "turns": -1.0187942592085446
+  },
+  {
+   "implied_track_width_front_m": 1.8561450163314202,
+   "implied_track_width_rear_m": 1.7503409501469818,
+   "left_minus_right_front_m": 11.657488269396708,
+   "left_minus_right_rear_m": 10.992987570611149,
+   "turns": -0.9995700043832098
+  },
+  {
+   "turns": -1.0105193901237879
+  },
+  {
+   "implied_track_width_front_m": 1.7803579893479125,
+   "implied_track_width_rear_m": 1.7671665544672532,
+   "left_minus_right_front_m": 11.49645883543053,
+   "left_minus_right_rear_m": 11.411276647919294,
+   "turns": -1.0277249085064235
+  },
+  {
+   "implied_track_width_front_m": 1.8233859834106099,
+   "implied_track_width_rear_m": 1.7516416415371325,
+   "left_minus_right_front_m": 11.597974677024467,
+   "left_minus_right_rear_m": 11.14163187970189,
+   "turns": -1.0123336564485361
+  },
+  {
+   "turns": -1.0093258522012258
+  }
+ ],
+ "constant_channels": {
+  "ABS (all zero)": 10,
+  "AIR_TEMP (constant)": 33,
+  "BRAKE_TEMP_LF (constant)": 3,
+  "BRAKE_TEMP_RF (constant)": 3,
+  "BUMPSTOPDN_TRAVEL_LF (all zero)": 27,
+  "BUMPSTOPDN_TRAVEL_LR (all zero)": 1,
+  "BUMPSTOPDN_TRAVEL_RF (all zero)": 29,
+  "BUMPSTOPDN_TRAVEL_RR (all zero)": 1,
+  "CLUTCH (all zero)": 1,
+  "C_SURF_TEMP_LF (all zero)": 33,
+  "C_SURF_TEMP_LR (all zero)": 33,
+  "C_SURF_TEMP_RF (all zero)": 33,
+  "C_SURF_TEMP_RR (all zero)": 33,
+  "LAP_BEACON (all zero)": 42,
+  "LSD_PRELOAD (constant)": 32,
+  "L_SURF_TEMP_LF (all zero)": 33,
+  "L_SURF_TEMP_LR (all zero)": 33,
+  "L_SURF_TEMP_RF (all zero)": 33,
+  "L_SURF_TEMP_RR (all zero)": 33,
+  "ROAD_TEMP (constant)": 42,
+  "R_SURF_TEMP_LF (all zero)": 33,
+  "R_SURF_TEMP_LR (all zero)": 33,
+  "R_SURF_TEMP_RF (all zero)": 33,
+  "R_SURF_TEMP_RR (all zero)": 33,
+  "TC (all zero)": 7
+ },
+ "distinct_venue_values": 1,
+ "g_lat_abs_p999": 3.0622130196095223,
+ "g_lat_vs_speed_times_yaw_over_g0": {
+  "corr": 0.8032297071996354,
+  "n": 159862,
+  "slope_inverse_x_on_y": 1.15288639640308,
+  "slope_y_on_x": 0.7441165864746934
+ },
+ "g_lat_vs_speed_times_yaw_over_g0_complete_laps": {
+  "corr": 0.9787675111564161,
+  "n": 53093,
+  "slope_inverse_x_on_y": 0.9942869545789768,
+  "slope_y_on_x": 0.9525990967763209
+ },
+ "layouts_per_venue_value": 2,
+ "metadata_fields": {
+  "event.comment (empty)": 66,
+  "event.name (populated)": 66,
+  "event.session (empty)": 66,
+  "event.venue.name (populated)": 66,
+  "event.venue.vehicle (populated)": 66,
+  "header.date (populated)": 66,
+  "header.device_serial (populated)": 66,
+  "header.device_type (populated)": 66,
+  "header.device_version (populated)": 66,
+  "header.driver (empty)": 66,
+  "header.short_comment (empty)": 66,
+  "header.time (populated)": 66,
+  "header.vehicle_id (empty)": 66,
+  "header.venue (populated)": 66
+ },
+ "recordings_all": 42,
+ "recordings_unique": 27,
+ "runtime_s": 18.711265136982547,
+ "speed_change_vs_integrated_g_lon_times_g0": {
+  "corr": 0.9791173075212041,
+  "n": 7880,
+  "slope_inverse_x_on_y": 1.0388048481121266,
+  "slope_y_on_x": 0.9938212540686306
+ },
+ "steer_deg_per_curvature_low_speed": {
+  "corr": 0.8969349037458528,
+  "n": 22021,
+  "slope_inverse_x_on_y": 3131.7355619402265,
+  "slope_y_on_x": 2527.480848459534
+ },
+ "steer_range_deg": [
+  -258.0,
+  253.71450805664062
+ ],
+ "steer_vs_curvature_corr": 0.47056317348078286,
+ "steer_vs_yaw_corr": 0.6422087445982988,
+ "suspension": {
+  "corr_front_minus_rear_travel_vs_g_lon": -0.43668668839929703,
+  "corr_left_minus_right_travel_vs_g_lat": -0.8884577605113319,
+  "corr_mean_travel_vs_speed": 0.6030249231616988,
+  "recordings": 27
+ },
+ "vehicle_weight_distinct_values_per_car_max": 1,
+ "wheels": {
+  "corr_LF_minus_RF_ground_speed_vs_yaw": -0.8355914251798252,
+  "corr_LR_minus_RR_ground_speed_vs_yaw": -0.8594128928811898,
+  "lockup_samples": 513,
+  "lockup_speed_over_front_wheel_speed_median": 2.0186139565173615,
+  "lockup_speed_over_mean_ground_speed_median": 1.0015227777371865,
+  "radius_m_median": {
+   "LF": 0.3372363223712604,
+   "LR": 0.34907899773608286,
+   "RF": 0.33734033224230187,
+   "RR": 0.3492346737925714
+  },
+  "recordings_with_wheel_channels": 20,
+  "slip_ratio_fit": {
+   "LF": {
+    "corr": 0.8655545163403936,
+    "n": 1201565,
+    "slope_inverse_x_on_y": 0.9168987304394887,
+    "slope_y_on_x": 0.6957673457983551
+   },
+   "LR": {
+    "corr": 0.9544830583757654,
+    "n": 1201445,
+    "slope_inverse_x_on_y": 0.9624471416514025,
+    "slope_y_on_x": 0.8838429707649167
+   },
+   "RF": {
+    "corr": 0.9368631139307355,
+    "n": 1201391,
+    "slope_inverse_x_on_y": 0.9471202406642153,
+    "slope_y_on_x": 0.8363212875792114
+   },
+   "RR": {
+    "corr": 0.9690488657881922,
+    "n": 1201435,
+    "slope_inverse_x_on_y": 1.0029012879487953,
+    "slope_y_on_x": 0.9476318859261705
+   }
+  },
+  "speed_over_mean_ground_speed_median": 1.0005477006344528,
+  "speed_vs_mean_ground_speed_corr": 0.9951052662103615
+ }
+}

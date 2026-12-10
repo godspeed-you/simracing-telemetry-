@@ -56,3 +56,15 @@ Evidence: `docs/evidence/SPEC-002.md` §5. Test names refer to
 | S6 | Each client has a replaceable frame slot (2) and a bounded reliable queue (32). A client that overflows the reliable queue is closed (4408) and must resync. Other clients keep their cadence. | `fanout_slow_client_does_not_stall_healthy_clients`; bench and soak slow client | addressed |
 | S7 | Documented in `docs/OPERATIONS.md` §5 and `docs/STORAGE.md`. | docs | addressed (documented) |
 
+
+## SPEC-003A research findings (2026-12-11)
+
+Research only; nothing is implemented. Evidence: `docs/evidence/SPEC-003A.md`.
+
+| # | Finding | Document |
+|---|---|---|
+| D2 | Exact relation model (identical-file, identical-data, prefix, partial-overlap, distinct): 38 prefix and 2 identical-data pairs, 6 families, 27 unique-driving recordings of 42. Proposed for SPEC-003B with an owner override | `docs/research/SESSION-OVERLAP.md` |
+| D5 | Confirmed: no position channel. Alignment can only use reconstructed distance and curvature anchors; accuracy is not verifiable on real data | `docs/research/REFERENCE-ALIGNMENT.md` |
+| D6 | Marker unit µs with zero offset (inferred, 38 coincidences); one beacon line at ≈ 59 km/h; 6 consistent-complete laps, 0 verified; reset (respawn) rule; layout identity not in the LD header | `docs/research/LAP-BOUNDARIES.md` |
+| D7 | `LAP_BEACON` is zero in all 42 non-empty recordings; unusable | `docs/research/LAP-BOUNDARIES.md` |
+| D8 | Integrated SPEED: trapezoid error ≤ 3 mm per 22 km at 60 Hz (synthetic); real lap distances agree within 0.115 %; SPEED scale error dominates and is bounded only to about ±2 % | `docs/research/REFERENCE-ALIGNMENT.md` |

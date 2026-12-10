@@ -10,7 +10,7 @@ members = [
     "crates/telemetry-server",
     "crates/telemetry-cli",
 ]
-exclude = ["tools/ld-crosscheck"]
+exclude = ["tools/ld-crosscheck", "research/ld-dump"]
 
 [workspace.package]
 version = "0.0.2"

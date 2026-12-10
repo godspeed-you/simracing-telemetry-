@@ -1,6 +1,7 @@
 # --- Rust build output ---
 /target/
 /tools/*/target/
+/research/*/target/
 /dist/
 debug/
 **/*.rs.bk

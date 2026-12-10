@@ -1,0 +1,44 @@
+{
+ "machine": {
+  "cpu": "Intel(R) Core(TM) i7-6600U CPU @ 2.60GHz",
+  "logical_cpus": 4,
+  "machine": "x86_64",
+  "mem_total_gib": 19.4,
+  "numpy": "2.4.6",
+  "python": "3.12.3"
+ },
+ "real_20_7km": {
+  "anchor_count_ref": 100,
+  "anchors": 66,
+  "build_reference_peak_mib": 3.9195146560668945,
+  "find_anchors_s": 0.0037880350137129426,
+  "kappa_grid_s": 0.0007216929807327688,
+  "lap_view_s": 0.0016067470132838935,
+  "live_lookup_per_sample_us_python": 7.023425099032465,
+  "map_anchored_given_pairs_s": 0.0001656319946050644,
+  "map_dtw_curv_s": 0.4320684539852664,
+  "map_normalized_s": 3.186901449225843e-05,
+  "match_anchors_s": 0.06818193799699657,
+  "ref_length_m": 20698.548941718578,
+  "ref_samples_speed": 26206,
+  "reference_arrays_mib_float32_estimate": 0.812042236328125,
+  "reference_arrays_mib_float64": 1.62408447265625
+ },
+ "synthetic_22km": {
+  "anchor_count_ref": 40,
+  "anchors": 39,
+  "build_reference_peak_mib": 3.4904441833496094,
+  "find_anchors_s": 0.002674410992767662,
+  "kappa_grid_s": 0.000693203997798264,
+  "lap_view_s": 0.0014251370157580823,
+  "live_lookup_per_sample_us_python": 6.4439442998263985,
+  "map_anchored_given_pairs_s": 0.00014876798377372324,
+  "map_dtw_curv_s": 0.4459845370147377,
+  "map_normalized_s": 3.775901859626174e-05,
+  "match_anchors_s": 0.031221910991007462,
+  "ref_length_m": 22428.021277273616,
+  "ref_samples_speed": 23399,
+  "reference_arrays_mib_float32_estimate": 0.7103729248046875,
+  "reference_arrays_mib_float64": 1.420745849609375
+ }
+}

@@ -1,0 +1,914 @@
+{
+ "hysteresis": [
+  {
+   "detector": "no hysteresis",
+   "onsets": 45,
+   "pedal_noise_pct": 1.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "release 2 %",
+   "onsets": 40,
+   "pedal_noise_pct": 1.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "release 2 % + 0.2 s",
+   "onsets": 40,
+   "pedal_noise_pct": 1.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "onset 10 %, release 2 % + 0.2 s",
+   "onsets": 40,
+   "pedal_noise_pct": 1.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "no hysteresis",
+   "onsets": 186,
+   "pedal_noise_pct": 2.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "release 2 %",
+   "onsets": 174,
+   "pedal_noise_pct": 2.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "release 2 % + 0.2 s",
+   "onsets": 110,
+   "pedal_noise_pct": 2.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "onset 10 %, release 2 % + 0.2 s",
+   "onsets": 40,
+   "pedal_noise_pct": 2.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "no hysteresis",
+   "onsets": 952,
+   "pedal_noise_pct": 3.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "release 2 %",
+   "onsets": 930,
+   "pedal_noise_pct": 3.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "release 2 % + 0.2 s",
+   "onsets": 89,
+   "pedal_noise_pct": 3.0,
+   "true_onsets": 40
+  },
+  {
+   "detector": "onset 10 %, release 2 % + 0.2 s",
+   "onsets": 43,
+   "pedal_noise_pct": 3.0,
+   "true_onsets": 40
+  }
+ ],
+ "rate_summary": [
+  {
+   "event": "brake_on",
+   "max_abs_m": 2.1687638360126584,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 1.932571987660094,
+   "pedal_noise": 0.0,
+   "rate_hz": 20.0,
+   "rms_m": 1.233942404159362
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 0.33375424978839874,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.27786254343031935,
+   "pedal_noise": 0.0,
+   "rate_hz": 20.0,
+   "rms_m": 0.16370682744362514
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 1.4827686222888588,
+   "missed": 35,
+   "n": 160,
+   "p95_abs_m": 1.252813607787175,
+   "pedal_noise": 0.0,
+   "rate_hz": 20.0,
+   "rms_m": 0.6903030168587018
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 0.3119877798808375,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.2893105438698512,
+   "pedal_noise": 0.0,
+   "rate_hz": 20.0,
+   "rms_m": 0.16793919818861058
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 3.9953922410950327,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 3.3916045110577664,
+   "pedal_noise": 0.0,
+   "rate_hz": 20.0,
+   "rms_m": 1.97183622332612
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.13678150352536989,
+   "n": 144,
+   "pedal_noise": 0.0,
+   "rate_hz": 20.0,
+   "rms_ms": 0.05550140712974278
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 2.176620143243781,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 1.9346018701502259,
+   "pedal_noise": 0.005,
+   "rate_hz": 20.0,
+   "rms_m": 1.2514229650515922
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 2.3009393699476277,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.918816907465407,
+   "pedal_noise": 0.005,
+   "rate_hz": 20.0,
+   "rms_m": 0.49419029541976744
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 1.5394551281697204,
+   "missed": 35,
+   "n": 160,
+   "p95_abs_m": 1.2614084721381005,
+   "pedal_noise": 0.005,
+   "rate_hz": 20.0,
+   "rms_m": 0.6901752124843165
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 1.4094548165248852,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.9867263759916565,
+   "pedal_noise": 0.005,
+   "rate_hz": 20.0,
+   "rms_m": 0.46946572617591537
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 3.9953922410950327,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 3.3916045110577664,
+   "pedal_noise": 0.005,
+   "rate_hz": 20.0,
+   "rms_m": 1.97183622332612
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.13678150352536989,
+   "n": 144,
+   "pedal_noise": 0.005,
+   "rate_hz": 20.0,
+   "rms_ms": 0.05550140712974278
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 17.005176674174436,
+   "missed": 4,
+   "n": 144,
+   "p95_abs_m": 2.415439016909067,
+   "pedal_noise": 0.02,
+   "rate_hz": 20.0,
+   "rms_m": 2.8213218529683637
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 81.50112251056999,
+   "missed": 4,
+   "n": 144,
+   "p95_abs_m": 2.973406499240445,
+   "pedal_noise": 0.02,
+   "rate_hz": 20.0,
+   "rms_m": 9.750037682368214
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 36.451382360755815,
+   "missed": 35,
+   "n": 160,
+   "p95_abs_m": 1.3365763209783834,
+   "pedal_noise": 0.02,
+   "rate_hz": 20.0,
+   "rms_m": 3.6092236163934293
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 5.834748171452702,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 2.769300015098405,
+   "pedal_noise": 0.02,
+   "rate_hz": 20.0,
+   "rms_m": 1.3851187040028556
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 3.9953922410950327,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 3.3916045110577664,
+   "pedal_noise": 0.02,
+   "rate_hz": 20.0,
+   "rms_m": 1.97183622332612
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.13678150352536989,
+   "n": 144,
+   "pedal_noise": 0.02,
+   "rate_hz": 20.0,
+   "rms_ms": 0.05550140712974278
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 0.4711836842752746,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.41086354786857554,
+   "pedal_noise": 0.0,
+   "rate_hz": 60.0,
+   "rms_m": 0.2568763928374094
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 0.05264999426981376,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.03087292945278931,
+   "pedal_noise": 0.0,
+   "rate_hz": 60.0,
+   "rms_m": 0.015843616057047132
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 0.29040884569621994,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.2515783596013989,
+   "pedal_noise": 0.0,
+   "rate_hz": 60.0,
+   "rms_m": 0.12170143055710292
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 0.04177097215142567,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.02725470231187046,
+   "pedal_noise": 0.0,
+   "rate_hz": 60.0,
+   "rms_m": 0.014868101633617856
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 1.3296298457216835,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 1.0954224279873415,
+   "pedal_noise": 0.0,
+   "rate_hz": 60.0,
+   "rms_m": 0.6740129604300679
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.03666286881203007,
+   "n": 144,
+   "pedal_noise": 0.0,
+   "rate_hz": 60.0,
+   "rms_ms": 0.017428120540131615
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 0.5504237004315655,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.42352531241415364,
+   "pedal_noise": 0.005,
+   "rate_hz": 60.0,
+   "rms_m": 0.2658060725910832
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 1.520173178298137,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.7322432599813053,
+   "pedal_noise": 0.005,
+   "rate_hz": 60.0,
+   "rms_m": 0.3650356327762849
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 0.30743569594051223,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.26064944591838635,
+   "pedal_noise": 0.005,
+   "rate_hz": 60.0,
+   "rms_m": 0.126394400199038
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 0.9441818747736761,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.6717433862515462,
+   "pedal_noise": 0.005,
+   "rate_hz": 60.0,
+   "rms_m": 0.3333598453542366
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 1.3296298457216835,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 1.0954224279873415,
+   "pedal_noise": 0.005,
+   "rate_hz": 60.0,
+   "rms_m": 0.6740129604300679
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.03666286881203007,
+   "n": 144,
+   "pedal_noise": 0.005,
+   "rate_hz": 60.0,
+   "rms_ms": 0.017428120540131615
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 91.3723644864067,
+   "missed": 18,
+   "n": 144,
+   "p95_abs_m": 44.11394098287951,
+   "pedal_noise": 0.02,
+   "rate_hz": 60.0,
+   "rms_m": 21.60380341344976
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 207.63160947827055,
+   "missed": 18,
+   "n": 144,
+   "p95_abs_m": 143.78214459086428,
+   "pedal_noise": 0.02,
+   "rate_hz": 60.0,
+   "rms_m": 55.983069891134704
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 44.33812877696255,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 18.26344037968619,
+   "pedal_noise": 0.02,
+   "rate_hz": 60.0,
+   "rms_m": 6.859461745215115
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 2.7355129774514353,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 1.9241321049143152,
+   "pedal_noise": 0.02,
+   "rate_hz": 60.0,
+   "rms_m": 1.0462712228266164
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 1.3296298457216835,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 1.0954224279873415,
+   "pedal_noise": 0.02,
+   "rate_hz": 60.0,
+   "rms_m": 0.6740129604300679
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.03666286881203007,
+   "n": 144,
+   "pedal_noise": 0.02,
+   "rate_hz": 60.0,
+   "rms_ms": 0.017428120540131615
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 0.2212077045433034,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.19905106803871603,
+   "pedal_noise": 0.0,
+   "rate_hz": 100.0,
+   "rms_m": 0.11783952209535162
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 0.049398990673580556,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.040316022746128506,
+   "pedal_noise": 0.0,
+   "rate_hz": 100.0,
+   "rms_m": 0.018526179842243445
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 0.12773590029428306,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.10664766760247629,
+   "pedal_noise": 0.0,
+   "rate_hz": 100.0,
+   "rms_m": 0.049472829624031725
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 0.03883566960939788,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.03190337163064214,
+   "pedal_noise": 0.0,
+   "rate_hz": 100.0,
+   "rms_m": 0.016843641503217068
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 0.8046276049281005,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.6548562428907189,
+   "pedal_noise": 0.0,
+   "rate_hz": 100.0,
+   "rms_m": 0.4052160135948751
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.02233026049882625,
+   "n": 144,
+   "pedal_noise": 0.0,
+   "rate_hz": 100.0,
+   "rms_ms": 0.01059767728601093
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 0.2783842385783828,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.20945229590431608,
+   "pedal_noise": 0.005,
+   "rate_hz": 100.0,
+   "rms_m": 0.12460344805557205
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 0.8950758470928122,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.6522159595592937,
+   "pedal_noise": 0.005,
+   "rate_hz": 100.0,
+   "rms_m": 0.32347932099088095
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 0.14350565427230322,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.10624900706839066,
+   "pedal_noise": 0.005,
+   "rate_hz": 100.0,
+   "rms_m": 0.05139536821593087
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 0.9415498223370378,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.6837207400553437,
+   "pedal_noise": 0.005,
+   "rate_hz": 100.0,
+   "rms_m": 0.3416916647786418
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 0.8046276049281005,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.6548562428907189,
+   "pedal_noise": 0.005,
+   "rate_hz": 100.0,
+   "rms_m": 0.4052160135948751
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.02233026049882625,
+   "n": 144,
+   "pedal_noise": 0.005,
+   "rate_hz": 100.0,
+   "rms_ms": 0.01059767728601093
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 809.8066863436106,
+   "missed": 65,
+   "n": 144,
+   "p95_abs_m": 99.4092932275469,
+   "pedal_noise": 0.02,
+   "rate_hz": 100.0,
+   "rms_m": 108.25048044470657
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 911.3595744301838,
+   "missed": 65,
+   "n": 144,
+   "p95_abs_m": 219.7413501478764,
+   "pedal_noise": 0.02,
+   "rate_hz": 100.0,
+   "rms_m": 143.00429977237175
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 54.56644514134132,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 18.56401341924923,
+   "pedal_noise": 0.02,
+   "rate_hz": 100.0,
+   "rms_m": 7.540971076220452
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 2.4681630115928783,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 2.1223794984785394,
+   "pedal_noise": 0.02,
+   "rate_hz": 100.0,
+   "rms_m": 1.1164803402324595
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 0.8046276049281005,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.6548562428907189,
+   "pedal_noise": 0.02,
+   "rate_hz": 100.0,
+   "rms_m": 0.4052160135948751
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.02233026049882625,
+   "n": 144,
+   "pedal_noise": 0.02,
+   "rate_hz": 100.0,
+   "rms_ms": 0.01059767728601093
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 0.12826848712938954,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.10971677322004324,
+   "pedal_noise": 0.0,
+   "rate_hz": 200.0,
+   "rms_m": 0.05717274860240653
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 0.0533339538378641,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.0483373688054598,
+   "pedal_noise": 0.0,
+   "rate_hz": 200.0,
+   "rms_m": 0.021922562384559592
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 0.05520477239315369,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.0414602374057381,
+   "pedal_noise": 0.0,
+   "rate_hz": 200.0,
+   "rms_m": 0.02433440446696919
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 0.04179195866527152,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.038219273087952366,
+   "pedal_noise": 0.0,
+   "rate_hz": 200.0,
+   "rms_m": 0.020442776538606995
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 0.38844091325336194,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.33046865528340275,
+   "pedal_noise": 0.0,
+   "rate_hz": 200.0,
+   "rms_m": 0.20602734401159614
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.011506618812056502,
+   "n": 144,
+   "pedal_noise": 0.0,
+   "rate_hz": 200.0,
+   "rms_ms": 0.0049264905789771244
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 0.16801560185922426,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.11531469045914945,
+   "pedal_noise": 0.005,
+   "rate_hz": 200.0,
+   "rms_m": 0.060712417508991735
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 1.2059805670942296,
+   "missed": 0,
+   "n": 144,
+   "p95_abs_m": 0.7750758053679419,
+   "pedal_noise": 0.005,
+   "rate_hz": 200.0,
+   "rms_m": 0.3884798917009501
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 0.09953343119559577,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.04855851449187867,
+   "pedal_noise": 0.005,
+   "rate_hz": 200.0,
+   "rms_m": 0.028529410125129946
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 1.031850277241574,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.6931437519608151,
+   "pedal_noise": 0.005,
+   "rate_hz": 200.0,
+   "rms_m": 0.35489341653824097
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 0.38844091325336194,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.33046865528340275,
+   "pedal_noise": 0.005,
+   "rate_hz": 200.0,
+   "rms_m": 0.20602734401159614
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.011506618812056502,
+   "n": 144,
+   "pedal_noise": 0.005,
+   "rate_hz": 200.0,
+   "rms_ms": 0.0049264905789771244
+  },
+  {
+   "event": "brake_on",
+   "max_abs_m": 1638.894374723037,
+   "missed": 139,
+   "n": 144,
+   "p95_abs_m": 1329.9207995650036,
+   "pedal_noise": 0.02,
+   "rate_hz": 200.0,
+   "rms_m": 734.174276923627
+  },
+  {
+   "event": "brake_off",
+   "max_abs_m": 1742.2175280590145,
+   "missed": 139,
+   "n": 144,
+   "p95_abs_m": 1435.482809996689,
+   "pedal_noise": 0.02,
+   "rate_hz": 200.0,
+   "rms_m": 787.104737334077
+  },
+  {
+   "event": "throttle_on",
+   "max_abs_m": 65.00186315055907,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 21.431619056777425,
+   "pedal_noise": 0.02,
+   "rate_hz": 200.0,
+   "rms_m": 10.327419239525739
+  },
+  {
+   "event": "full_throttle",
+   "max_abs_m": 2.8845380022612517,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 2.160182894310225,
+   "pedal_noise": 0.02,
+   "rate_hz": 200.0,
+   "rms_m": 1.285001955866994
+  },
+  {
+   "event": "min_speed",
+   "max_abs_m": 0.38844091325336194,
+   "missed": 16,
+   "n": 160,
+   "p95_abs_m": 0.33046865528340275,
+   "pedal_noise": 0.02,
+   "rate_hz": 200.0,
+   "rms_m": 0.20602734401159614
+  },
+  {
+   "event": "min_speed_value",
+   "max_abs_ms": 0.011506618812056502,
+   "n": 144,
+   "pedal_noise": 0.02,
+   "rate_hz": 200.0,
+   "rms_ms": 0.0049264905789771244
+  }
+ ],
+ "real": {
+  "channel_values": {
+   "BRAKE": {
+    "distinct_median": 100.5,
+    "max": 100.0,
+    "median_frac_zero": 0.6956110580817236,
+    "min": 0.0,
+    "min_step_median": 1.0,
+    "min_step_min": 1.0
+   },
+   "STEERANGLE": {
+    "distinct_median": 2695.5,
+    "max": 258.0,
+    "median_frac_zero": 0.05529512349033867,
+    "min": -258.0,
+    "min_step_median": 0.053985595703125,
+    "min_step_min": 5.960464477539063e-08
+   },
+   "THROTTLE": {
+    "distinct_median": 101.0,
+    "max": 100.0,
+    "median_frac_zero": 0.13577417717470733,
+    "min": 0.0,
+    "min_step_median": 1.0,
+    "min_step_min": 1.0
+   }
+  },
+  "rate_60_vs_20hz": {
+   "brake_off": {
+    "median_abs_m": 0.1443171024301509,
+    "n": 85,
+    "only_one_rate": 2,
+    "p95_abs_m": 1.2038627878814847
+   },
+   "brake_on": {
+    "median_abs_m": 0.0896617071956121,
+    "n": 86,
+    "only_one_rate": 2,
+    "p95_abs_m": 0.6994317336319211
+   },
+   "full_throttle": {
+    "median_abs_m": 0.2497976541527558,
+    "n": 188,
+    "only_one_rate": 8,
+    "p95_abs_m": 1.0306600252912266
+   },
+   "min_speed": {
+    "median_abs_m": 0.10995785062684964,
+    "n": 281,
+    "only_one_rate": 18,
+    "p95_abs_m": 0.7386146382834842
+   },
+   "min_speed_value": {
+    "median_ms": 0.00029822140714230727,
+    "n": 263,
+    "p95_abs_ms": 0.006519871506684537
+   },
+   "throttle_on": {
+    "median_abs_m": 0.04041490191332078,
+    "n": 17,
+    "only_one_rate": 3,
+    "p95_abs_m": 0.5719926952845682
+   }
+  }
+ },
+ "runtime_s": 49.868326053983765,
+ "thresholds": [
+  {
+   "base_brake_on_m": 1610.5400934627462,
+   "corner": 3,
+   "diff_m": -21.32826501156319,
+   "threshold_pct": 2.0
+  },
+  {
+   "base_brake_on_m": 2436.4628648745256,
+   "corner": 5,
+   "diff_m": 20.58580539843615,
+   "threshold_pct": 2.0
+  },
+  {
+   "base_brake_on_m": 1610.6958613804618,
+   "corner": 3,
+   "diff_m": -21.319847954572197,
+   "threshold_pct": 5.0
+  },
+  {
+   "base_brake_on_m": 2436.6984081886594,
+   "corner": 5,
+   "diff_m": 20.811690519933563,
+   "threshold_pct": 5.0
+  },
+  {
+   "base_brake_on_m": 1610.955474576654,
+   "corner": 3,
+   "diff_m": -21.305953143681336,
+   "threshold_pct": 10.0
+  },
+  {
+   "base_brake_on_m": 2437.0908705739803,
+   "corner": 5,
+   "diff_m": 20.801375231017573,
+   "threshold_pct": 10.0
+  },
+  {
+   "base_brake_on_m": 1611.4740745770148,
+   "corner": 3,
+   "diff_m": -21.283257497549585,
+   "threshold_pct": 20.0
+  },
+  {
+   "base_brake_on_m": 2437.5978218932755,
+   "corner": 5,
+   "diff_m": 20.695197100223595,
+   "threshold_pct": 20.0
+  },
+  {
+   "base_throttle_on_m": 4142.465250195713,
+   "corner": 9,
+   "diff_m": 30.08854394689206,
+   "throttle_threshold_pct": 30.0
+  },
+  {
+   "base_throttle_on_m": 4143.1526100669935,
+   "corner": 9,
+   "diff_m": 29.993058295955052,
+   "throttle_threshold_pct": 50.0
+  },
+  {
+   "base_throttle_on_m": 4145.745467573354,
+   "corner": 9,
+   "diff_m": 29.9963929522537,
+   "throttle_threshold_pct": 90.0
+  },
+  {
+   "base_throttle_on_m": 4148.379842022519,
+   "corner": 9,
+   "diff_m": 30.000019734451598,
+   "throttle_threshold_pct": 98.0
+  }
+ ]
+}

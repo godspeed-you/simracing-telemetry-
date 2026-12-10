@@ -8,6 +8,8 @@ design, not implementation.
 ## Components
 Rust workspace: `telemetry-core` (units, samples, sessions, capabilities, source contracts), `telemetry-motec` (LD/LDX and optional CSV), `telemetry-replay` (virtual clock), `telemetry-storage` (SQLite metadata + immutable compressed chunks), `telemetry-analysis` (pure algorithms), `telemetry-server` (Axum HTTP/WS), `telemetry-acevo` (Windows adapter), `telemetry-windows` (lifecycle), `telemetry-cli` (single binary). Avoid empty crates until needed. Svelte/TypeScript frontend, project-owned Canvas 2D plot renderer (uPlot rejected because it needs one shared x-array; ADR-0004); static build embedded in executable. No Node or Python runtime dependency in release. Linux supports import, replay, server and analysis; Windows adds native acquisition. Adapter dependencies must not enter core.
 
+Research code (`research/`, SPEC-003A) is outside the workspace and the release: a Python study library and an LD dump tool used to evaluate algorithms. The product never imports it; algorithms adopted for SPEC-003B are re-implemented in Rust (`docs/design/REFERENCE-ENGINE-PROPOSAL.md`).
+
 ```mermaid
 flowchart LR
   M[MoTeC import] --> N[Normalized stream]
