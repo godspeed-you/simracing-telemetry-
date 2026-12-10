@@ -193,7 +193,7 @@ async fn serve(mut ws: WebSocket, hub: &Arc<Hub>, mut h: ClientHandle) {
                 if closing(&h) {
                     continue;
                 }
-                if !send(&mut ws, Message::Text(Utf8Bytes::from(t.as_ref()))).await {
+                if !send(&mut ws, hub, Message::Text(Utf8Bytes::from(t.as_ref()))).await {
                     return;
                 }
             }
@@ -206,7 +206,7 @@ async fn serve(mut ws: WebSocket, hub: &Arc<Hub>, mut h: ClientHandle) {
                     if closing(&h) {
                         break;
                     }
-                    if !send(&mut ws, Message::Text(Utf8Bytes::from(t.as_ref()))).await {
+                    if !send(&mut ws, hub, Message::Text(Utf8Bytes::from(t.as_ref()))).await {
                         return;
                     }
                 }
@@ -222,7 +222,7 @@ async fn serve(mut ws: WebSocket, hub: &Arc<Hub>, mut h: ClientHandle) {
                     }
                     let n = encode_frame(&f, &subs, &mut buf);
                     debug_assert!(n <= MAX_MESSAGE);
-                    if !send(&mut ws, Message::Binary(buf.clone().into())).await {
+                    if !send(&mut ws, hub, Message::Binary(buf.clone().into())).await {
                         return;
                     }
                     h.slot.sent_frames.fetch_add(1, Ordering::Relaxed);
@@ -236,9 +236,17 @@ fn closing(h: &ClientHandle) -> bool {
     h.slot.close.load(Ordering::SeqCst) != 0
 }
 
-async fn send(ws: &mut WebSocket, m: Message) -> bool {
-    matches!(
-        tokio::time::timeout(WRITE_TIMEOUT, ws.send(m)).await,
-        Ok(Ok(()))
-    )
+/// Send one message. A peer whose socket stays blocked for `WRITE_TIMEOUT`
+/// is a slow client that the reliable queue did not catch (the kernel
+/// buffers absorbed the backlog). It is dropped without a close frame, since
+/// none could be written, and counted in `write_timeouts`.
+async fn send(ws: &mut WebSocket, hub: &Hub, m: Message) -> bool {
+    match tokio::time::timeout(WRITE_TIMEOUT, ws.send(m)).await {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => false,
+        Err(_) => {
+            hub.stats.write_timeouts.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
 }

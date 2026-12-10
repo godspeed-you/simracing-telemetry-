@@ -213,6 +213,8 @@ pub struct HubStats {
     pub frames: [AtomicU64; 2],
     pub decimated_blocks: AtomicU64,
     pub slow_disconnects: AtomicU64,
+    /// Clients dropped because a socket write blocked for the write timeout.
+    pub write_timeouts: AtomicU64,
     pub clients_rejected: AtomicU64,
     pub reconnects: AtomicU64,
     pub rejects_busy: AtomicU64,
@@ -1480,6 +1482,7 @@ impl Hub {
             "client_limit": self.limits.max_clients,
             "clients_rejected": st.clients_rejected.load(Ordering::Relaxed),
             "slow_disconnects": st.slow_disconnects.load(Ordering::Relaxed),
+            "write_timeouts": st.write_timeouts.load(Ordering::Relaxed),
             "control_rejects": {
                 "busy": st.rejects_busy.load(Ordering::Relaxed),
                 "stale_epoch": st.rejects_stale_epoch.load(Ordering::Relaxed),
