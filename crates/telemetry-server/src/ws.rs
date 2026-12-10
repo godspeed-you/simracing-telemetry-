@@ -97,14 +97,35 @@ fn valid_ids(ids: &Option<Vec<String>>, max: usize) -> bool {
     })
 }
 
+/// How long a closing connection keeps reading for the peer's Close reply.
+/// Below the 2 s shutdown drain, so shutdown stays bounded.
+const CLOSE_LINGER: Duration = Duration::from_secs(1);
+
 async fn close(mut ws: WebSocket, code: u16, reason: &'static str) {
-    let _ = tokio::time::timeout(
+    let sent = tokio::time::timeout(
         WRITE_TIMEOUT,
         ws.send(Message::Close(Some(CloseFrame {
             code,
             reason: Utf8Bytes::from_static(reason),
         }))),
     )
+    .await;
+    if !matches!(sent, Ok(Ok(()))) {
+        return;
+    }
+    // Closing handshake (RFC 6455 §7.1.1): read and discard until the
+    // peer's Close reply or end of stream, bounded by CLOSE_LINGER. Closing
+    // the socket while client data is still unread makes the OS send a TCP
+    // reset, and a reset can discard the Close frame (and its code) before
+    // the peer reads it, notably on Windows. A throttled connection (CR-011)
+    // always has unread data.
+    let _ = tokio::time::timeout(CLOSE_LINGER, async {
+        while let Some(Ok(m)) = ws.recv().await {
+            if matches!(m, Message::Close(_)) {
+                break;
+            }
+        }
+    })
     .await;
 }
 

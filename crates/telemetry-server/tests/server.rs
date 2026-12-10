@@ -1215,11 +1215,21 @@ fn produced(r: &Running) -> [u64; 2] {
 /// A reader task that records everything until `stop` is set (checked
 /// after every message; frames arrive at 60 Hz) or the socket closes.
 fn reader(
-    mut ws: Ws,
+    ws: Ws,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> tokio::task::JoinHandle<(Ws, Seen)> {
+    reader_from(ws, stop, Seen::default())
+}
+
+/// Like `reader`, continuing a stream whose schema was already received
+/// (`seen.channel_count` decodes its frames).
+fn reader_from(
+    mut ws: Ws,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    seen: Seen,
+) -> tokio::task::JoinHandle<(Ws, Seen)> {
     tokio::spawn(async move {
-        let mut s = Seen::default();
+        let mut s = seen;
         read_until(&mut ws, Duration::from_secs(60), &mut s, |_| {
             stop.load(std::sync::atomic::Ordering::SeqCst)
         })
@@ -1409,7 +1419,20 @@ async fn incoming_floods_are_bounded_and_fair() {
         let el = t0.elapsed().as_secs_f64();
         let made = produced(&r);
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        let (_h, hs) = healthy.await.unwrap();
+        let (h, hs) = healthy.await.unwrap();
+        // Keep reading the healthy client through the rest of the test: an
+        // unread socket would (correctly) be dropped by the write timeout once
+        // its kernel buffers fill, which happens within seconds on Windows.
+        let stop2 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let healthy2 = reader_from(
+            h,
+            stop2.clone(),
+            Seen {
+                channel_count: hs.channel_count,
+                epoch: hs.epoch,
+                ..Seen::default()
+            },
+        );
         let budget = telemetry_server::IN_BURST + telemetry_server::IN_RATE * el;
         // Neither flooder was closed; both were throttled.
         assert!(ps.close.is_none() && ss.close.is_none(), "{:?} {:?}", ps.close, ss.close);
@@ -1486,6 +1509,11 @@ async fn incoming_floods_are_bounded_and_fair() {
             "{} clients",
             r.hub.client_count()
         );
+        // The healthy client was never closed and kept receiving.
+        stop2.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (_h, hs2) = healthy2.await.unwrap();
+        assert!(hs2.close.is_none(), "{:?}", hs2.close);
+        assert!(!hs2.frames.is_empty());
         r.stop().await;
     })
     .await;
@@ -1606,6 +1634,66 @@ async fn closed_writer_is_not_counted_as_slow() {
         );
         r.hub.unregister(stuck.id);
         r.stop().await;
+    })
+    .await;
+}
+
+/// Closing handshake: a client with unread data in the server's socket (it
+/// is throttled, CR-011) still gets the Close frame and a clean end of the
+/// TCP stream. Without the handshake the server closed the socket with
+/// unread data, which makes the OS send a reset: on Windows the reset can
+/// discard the Close frame before the client reads it, and on Linux the
+/// client's Close reply then fails with a reset error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_close_completes_the_handshake_with_unread_client_data() {
+    watchdog(60, async {
+        let fx = fixture(60);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        let r = start(cfg).await;
+        let mut ws = ws_hello(&r, None, 60, None).await;
+        // Far more than the burst: the rest stays unread while throttled.
+        for k in 0..400u32 {
+            ws.send(Message::Text(
+                format!("{{\"type\":\"ping\",\"nonce\":{k}}}").into(),
+            ))
+            .await
+            .unwrap();
+        }
+        assert!(
+            eventually(Duration::from_secs(10), || diag(&r, "incoming_throttled")
+                >= 1)
+            .await
+        );
+        let t = Instant::now();
+        let stopper = tokio::spawn(r.stop());
+        let mut close = None;
+        while let Ok(Some(m)) = tokio::time::timeout(Duration::from_secs(10), ws.next()).await {
+            match m.expect("stream error before the Close frame") {
+                Message::Close(c) => {
+                    close = c.map(|c| u16::from(c.code));
+                    break;
+                }
+                _ => continue,
+            }
+        }
+        assert_eq!(close, Some(1001), "server shutdown close code");
+        // Reading on sends our Close reply; the server then ends the stream
+        // cleanly instead of resetting it.
+        let end = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("stream end");
+        assert!(
+            matches!(
+                end,
+                None | Some(Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed))
+            ),
+            "{end:?}"
+        );
+        let rep = stopper.await.unwrap();
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(rep.replay_stopped);
+        assert_eq!(rep.clients_left, 0);
     })
     .await;
 }
