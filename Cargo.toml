@@ -7,12 +7,13 @@ members = [
     "crates/telemetry-storage",
     "crates/telemetry-replay",
     "crates/telemetry-acevo",
+    "crates/telemetry-server",
     "crates/telemetry-cli",
 ]
 exclude = ["tools/ld-crosscheck"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.94"
 license = "Apache-2.0"
@@ -26,6 +27,7 @@ telemetry-inventory = { path = "crates/telemetry-inventory" }
 telemetry-storage = { path = "crates/telemetry-storage" }
 telemetry-replay = { path = "crates/telemetry-replay" }
 telemetry-acevo = { path = "crates/telemetry-acevo" }
+telemetry-server = { path = "crates/telemetry-server" }
 
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"

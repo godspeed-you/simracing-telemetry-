@@ -1,0 +1,36 @@
+{
+  "name": "simtel-dashboard",
+  "private": true,
+  "version": "0.0.2",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "SPEC-002 dashboard for simtel serve (embedded into the simtel binary)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "licenses": "node scripts/licenses.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@tsconfig/svelte": "5.0.9",
+    "@types/node": "24.19.4",
+    "eslint": "10.16.0",
+    "eslint-plugin-svelte": "3.24.1",
+    "globals": "17.15.0",
+    "svelte": "5.60.2",
+    "svelte-check": "4.7.9",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

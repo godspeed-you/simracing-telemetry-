@@ -100,6 +100,14 @@ def main():
                 f.write(f"\n--- {rel} ---\n\n")
                 with open(path, encoding="utf-8", errors="replace") as lf:
                     f.write(lf.read().rstrip() + "\n")
+        # SPEC-002: JavaScript bundled into the embedded dashboard.
+        js = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "THIRD-PARTY-JS.txt")
+        if os.path.isfile(js):
+            f.write("\n\n")
+            with open(js, encoding="utf-8") as jf:
+                f.write(jf.read())
+        else:
+            missing.append("web/THIRD-PARTY-JS.txt (run `npm run licenses` in web/)")
     print(f"{len(third)} packages written to {sys.argv[1]}")
     if missing:
         print("without license file: " + ", ".join(missing))

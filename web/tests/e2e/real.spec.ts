@@ -1,0 +1,114 @@
+// S09 with REAL private recordings, run locally only (never in CI):
+//   SIMTEL_REAL_STORE=<store with >= 2 real sessions> SIMTEL_REAL_SHOTS=<private dir> \
+//   SIMTEL_BIN=../target/release/simtel npx playwright test real.spec.ts --project=chromium
+// Skipped when SIMTEL_REAL_STORE is unset. Screenshots go to SIMTEL_REAL_SHOTS
+// (outside the repository) because they show private telemetry.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, expect, type Page } from '@playwright/test';
+import { simtelBin } from './bin';
+import { guard, openControls, pairOperator, startServer, waitLifecycle, waitLive, type Server } from './helpers';
+
+const STORE = process.env.SIMTEL_REAL_STORE;
+const SHOTS = process.env.SIMTEL_REAL_SHOTS ?? '';
+test.skip(!STORE, 'private real-data run (set SIMTEL_REAL_STORE)');
+
+type St = { lifecycle: string; epoch: number; speed: number; position_ns: number; session_id: string | null };
+const st = (p: Page) => p.evaluate(() => (globalThis as unknown as { __simtel: { tel: { srcState: St } } }).__simtel.tel.srcState);
+
+async function privShot(page: Page, name: string): Promise<void> {
+  if (!SHOTS) return;
+  mkdirSync(SHOTS, { recursive: true });
+  const vp = page.viewportSize();
+  await page.screenshot({ path: join(SHOTS, `${name}_${vp?.width}x${vp?.height}_real.png`) });
+}
+
+test('real sessions: catalog, authorized controls, independent viewer, source switch', async ({ browser }) => {
+  test.setTimeout(240_000);
+  const list = JSON.parse(execFileSync(simtelBin(), ['list', '--store', STORE!, '--json'], { encoding: 'utf8' })) as unknown;
+  const items = ((Array.isArray(list) ? list : (list as { sessions: unknown[] }).sessions) as { id: string; duration_s: number }[]).sort((a, b) => b.duration_s - a.duration_s);
+  expect(items.length).toBeGreaterThanOrEqual(2);
+  const [long, other] = [items[0]!, items[1]!];
+  const srv: Server = await startServer({ store: STORE, control: true });
+  try {
+    const opCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const op = await opCtx.newPage();
+    const check = guard(op, srv.url.slice(0, -1), [/401|Unauthorized/]);
+    await op.goto(srv.url);
+    await waitLive(op);
+    await waitLifecycle(op, /idle/);
+    await expect(op.getByText('No session loaded.')).toBeVisible();
+    await pairOperator(op, srv.operatorCode!);
+    // Catalog drawer lists the real sessions with uncertain intervals.
+    await op.getByRole('button', { name: 'Sessions' }).click();
+    await expect(op.locator('.drawer li')).toHaveCount(items.length);
+    await expect(op.locator('.drawer').getByText(/uncertain/).first()).toBeVisible();
+    await privShot(op, 'catalog');
+    const longItem = op.locator('.drawer li').filter({ hasText: new RegExp(`${Math.floor(long.duration_s / 60)}:`) }).first();
+    await longItem.getByRole('button', { name: /Select session/ }).click();
+    await expect.poll(async () => (await st(op)).session_id, { timeout: 30_000 }).toBe(long.id);
+    await waitLifecycle(op, /ready/);
+    await op.keyboard.press('Escape');
+    // Anonymous local viewer: read-only.
+    const viewCtx = await browser.newContext({ viewport: { width: 800, height: 480 } });
+    const viewer = await viewCtx.newPage();
+    await viewer.goto(srv.url);
+    await waitLive(viewer);
+    await openControls(viewer);
+    await expect(viewer.getByRole('button', { name: 'Play replay' })).toBeDisabled();
+    await openControls(op);
+    await op.getByRole('button', { name: 'Play replay' }).click();
+    await waitLifecycle(viewer, /playing/);
+    // Real values arrive and are current.
+    await expect(viewer.locator('[data-widget=drive-speed] .num')).not.toHaveText('—', { timeout: 10_000 });
+    await viewer.waitForTimeout(3000);
+    await privShot(viewer, 'drive-playing');
+    await op.getByRole('button', { name: 'Pause replay' }).click();
+    await waitLifecycle(viewer, /paused/);
+    await expect(viewer.locator('[data-widget=drive-speed] .badge')).toHaveText('paused');
+    await op.getByRole('button', { name: 'Play replay' }).click();
+    await op.locator('#speed-select').selectOption('2');
+    await expect.poll(async () => (await st(viewer)).speed).toBe(2);
+    const e0 = (await st(viewer)).epoch;
+    await op.locator('.controlbar .seek').evaluate((el: HTMLInputElement, v) => {
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      el.value = v;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }, String(600e9));
+    await expect.poll(async () => (await st(viewer)).epoch).toBeGreaterThan(e0);
+    await expect.poll(async () => (await st(viewer)).position_ns).toBeGreaterThan(599e9);
+    // Viewer freeze is local.
+    await viewer.getByRole('button', { name: 'Freeze' }).click();
+    await expect(viewer.getByTestId('frozen')).toBeVisible();
+    expect((await st(op)).lifecycle).toBe('playing');
+    await viewer.getByRole('button', { name: 'Live', exact: true }).click();
+    // Engineer/Analysis on a desktop viewport with real data.
+    const deskCtx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+    const desk = await deskCtx.newPage();
+    await desk.goto(srv.url);
+    await waitLive(desk);
+    for (const p of ['preset-engineer', 'preset-analysis']) {
+      await desk.selectOption('#profile-select', p);
+      await desk.waitForTimeout(4000);
+      await privShot(desk, p);
+    }
+    // Restart, stop.
+    await op.getByRole('button', { name: 'Restart replay' }).click();
+    await expect.poll(async () => (await st(viewer)).position_ns).toBeLessThan(60e9);
+    await op.getByRole('button', { name: 'Stop replay' }).click();
+    await waitLifecycle(viewer, /ready/);
+    // Source switch to the second real session.
+    await op.getByRole('button', { name: 'Sessions' }).click();
+    await op.locator('.drawer li', { hasNotText: 'loaded' }).first().getByRole('button', { name: /Select session/ }).click();
+    await expect.poll(async () => (await st(viewer)).session_id, { timeout: 30_000 }).toBe(other.id);
+    await waitLifecycle(viewer, /ready/);
+    check();
+    await opCtx.close();
+    await viewCtx.close();
+    await deskCtx.close();
+  } finally {
+    await srv.stop();
+  }
+});

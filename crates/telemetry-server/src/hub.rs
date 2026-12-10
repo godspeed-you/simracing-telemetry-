@@ -1,0 +1,1508 @@
+//! Source hub: one shared replay, bounded accumulators, per-client
+//! replaceable frame slots and reliable queues (ADR-0004 §2,
+//! `docs/PROTOCOL-002.md`).
+//!
+//! Lock discipline: `inner` (std mutex) is held only for short, non-blocking
+//! sections and never across `.await`. Client slot mutexes are taken only
+//! while `inner` is held, or alone. Commands are serialized by `control`
+//! (try-lock: a concurrent command is rejected as `busy`, never queued).
+
+use crate::auth::{Auth, Role, TokenHash};
+use crate::catalog::{Catalog, CatalogError, CatalogItem, ChannelInfo, channel_info};
+use crate::config::SPEEDS;
+use crate::protocol::{
+    FrameBlock, HubFrame, K_PER_FRAME, Text, V_INVALID, V_STALE, V_VALID, WireSample, decimate,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use telemetry_core::sample::SampleValidity;
+use telemetry_core::session::{Session, SessionId};
+use telemetry_core::source::{EndReason, SourceEvent, TelemetrySource};
+use telemetry_replay::{
+    Control, ControlError, ReplayConfig, ReplayController, ScheduledControl, Speed,
+};
+use tokio::sync::{Notify, mpsc};
+
+/// Per-channel accumulator bound before in-place decimation.
+const ACC_CAP: usize = 64;
+/// Replaceable frame slot capacity per client.
+pub const FRAME_SLOT: usize = 2;
+/// Reliable queue capacity per client.
+pub const RELIABLE_QUEUE: usize = 32;
+/// Bounded wait for stopping a replay (engine + pump thread).
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const RATE_WINDOW_NS: i64 = 5_000_000_000;
+
+pub const CLOSE_SLOW: u16 = 4408;
+pub const CLOSE_AUTH: u16 = 4401;
+pub const CLOSE_SHUTDOWN: u16 = 1001;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lifecycle {
+    Idle,
+    Loading,
+    Ready,
+    Playing,
+    Paused,
+    Seeking,
+    Ended,
+    Error,
+}
+
+#[derive(Default, Debug)]
+struct ChanAcc {
+    samples: Vec<WireSample>,
+    represented: u32,
+    oldest_ingest_us: u64,
+}
+
+impl ChanAcc {
+    fn push(&mut self, s: WireSample, now_us: u64) {
+        if self.samples.is_empty() {
+            self.oldest_ingest_us = now_us;
+        }
+        if self.samples.len() >= ACC_CAP {
+            self.samples = decimate(&self.samples, K_PER_FRAME);
+        }
+        // Keep time order without altering timestamps: the replay delivers
+        // each channel in time order, but a marker may carry an older time
+        // (e.g. a gap's start); insert it in place.
+        if self.samples.last().is_none_or(|l| l.t_ns <= s.t_ns) {
+            self.samples.push(s);
+        } else {
+            let at = self.samples.partition_point(|x| x.t_ns <= s.t_ns);
+            self.samples.insert(at, s);
+        }
+        self.represented = self.represented.saturating_add(1);
+    }
+}
+
+/// Reliable + replaceable per-client queues.
+#[derive(Debug)]
+pub struct ClientSlot {
+    frames: Mutex<VecDeque<Arc<HubFrame>>>,
+    pub notify: Notify,
+    pub replaced: AtomicU64,
+    pub sent_frames: AtomicU64,
+    pub reliable_high_water: AtomicU64,
+    /// Nonzero: close the socket with this code.
+    pub close: AtomicU16,
+}
+
+impl ClientSlot {
+    fn new() -> Self {
+        ClientSlot {
+            frames: Mutex::new(VecDeque::with_capacity(FRAME_SLOT)),
+            notify: Notify::new(),
+            replaced: AtomicU64::new(0),
+            sent_frames: AtomicU64::new(0),
+            reliable_high_water: AtomicU64::new(0),
+            close: AtomicU16::new(0),
+        }
+    }
+
+    pub fn pop_frame(&self) -> Option<Arc<HubFrame>> {
+        self.frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+    }
+
+    fn push_frame(&self, f: Arc<HubFrame>) {
+        {
+            let mut q = self.frames.lock().unwrap_or_else(|e| e.into_inner());
+            if q.len() >= FRAME_SLOT {
+                q.pop_front();
+                self.replaced.fetch_add(1, Ordering::Relaxed);
+            }
+            q.push_back(f);
+        }
+        self.notify.notify_one();
+    }
+
+    fn clear(&self) {
+        self.frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    pub fn kill(&self, code: u16) {
+        let _ = self
+            .close
+            .compare_exchange(0, code, Ordering::SeqCst, Ordering::SeqCst);
+        self.notify.notify_one();
+    }
+}
+
+struct ClientEntry {
+    rate_idx: usize,
+    role: Role,
+    session: Option<TokenHash>,
+    requested: Option<Vec<String>>,
+    subscribed: Arc<Vec<bool>>,
+    tx: mpsc::Sender<Text>,
+    slot: Arc<ClientSlot>,
+    dead: bool,
+    connected: Instant,
+}
+
+/// What a WebSocket task owns.
+#[derive(Debug)]
+pub struct ClientHandle {
+    pub id: u64,
+    pub rate_hz: u16,
+    pub slot: Arc<ClientSlot>,
+    pub rx: mpsc::Receiver<Text>,
+}
+
+struct LoadedSession {
+    id: SessionId,
+    session: Arc<Session>,
+    item: CatalogItem,
+    infos: Vec<ChannelInfo>,
+    channels_json: String,
+    by_id: HashMap<String, u32>,
+}
+
+struct ActiveReplay {
+    controller: ReplayController,
+    pump: Option<JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LastCommand {
+    pub id: String,
+    pub op: String,
+    pub result: String,
+}
+
+struct Inner {
+    lifecycle: Lifecycle,
+    /// Lifecycle to return to after a seek is applied.
+    paused: bool,
+    generation: u64,
+    epoch: u32,
+    position_ns: i64,
+    speed: f64,
+    source_connected: bool,
+    headers_seen: u32,
+    session: Option<LoadedSession>,
+    replay: Option<ActiveReplay>,
+    acc: [Vec<ChanAcc>; 2],
+    seq: [u64; 2],
+    clients: HashMap<u64, ClientEntry>,
+    next_client: u64,
+    last_command: Option<LastCommand>,
+    error: Option<String>,
+    last_frame: Option<Instant>,
+    rate_window: Vec<(u64, i64, i64)>,
+    observed_hz: Vec<f32>,
+}
+
+/// Counters for `/api/v1/diagnostics` (all bounded).
+#[derive(Debug, Default)]
+pub struct HubStats {
+    pub samples_in: AtomicU64,
+    pub frames: [AtomicU64; 2],
+    pub decimated_blocks: AtomicU64,
+    pub slow_disconnects: AtomicU64,
+    /// Clients dropped because a socket write blocked for the write timeout.
+    pub write_timeouts: AtomicU64,
+    /// Times a connection's incoming-message budget ran out and reading
+    /// was paused (`ws::Budget`).
+    pub incoming_throttled: AtomicU64,
+    pub clients_rejected: AtomicU64,
+    pub reconnects: AtomicU64,
+    pub rejects_busy: AtomicU64,
+    pub rejects_stale_epoch: AtomicU64,
+    pub rejects_other: AtomicU64,
+    pub stop_timeouts: AtomicU64,
+}
+
+#[derive(Debug)]
+pub struct HubLimits {
+    pub max_clients: usize,
+    pub max_channels: usize,
+    pub max_session_samples: u64,
+    /// Longest a single WebSocket write may block (see `ws::send`).
+    pub write_timeout: std::time::Duration,
+}
+
+pub struct Hub {
+    inner: Mutex<Inner>,
+    control: tokio::sync::Mutex<()>,
+    pub stats: HubStats,
+    pub limits: HubLimits,
+    start: Instant,
+    catalog: Arc<Catalog>,
+    auth: Arc<Auth>,
+}
+
+impl std::fmt::Debug for Hub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hub").finish_non_exhaustive()
+    }
+}
+
+pub const RATE_HZ: [u16; 2] = [60, 30];
+
+pub fn rate_index(hz: u16) -> Option<usize> {
+    RATE_HZ.iter().position(|&r| r == hz)
+}
+
+/// Replay command (`POST /api/v1/replay/commands`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    pub id: String,
+    pub op: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub epoch: Option<u32>,
+    #[serde(default)]
+    pub position_ns: Option<f64>,
+    #[serde(default)]
+    pub speed: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CommandResponse {
+    pub id: String,
+    pub result: &'static str,
+    pub reason: Option<&'static str>,
+    pub state: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ControlInfo {
+    pub enabled: bool,
+    pub operators: usize,
+    pub viewers: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StateMsg {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub lifecycle: Lifecycle,
+    pub generation: u64,
+    pub epoch: u32,
+    pub session_id: Option<String>,
+    pub position_ns: i64,
+    pub duration_ns: i64,
+    pub speed: f64,
+    pub mode: &'static str,
+    pub synthetic: bool,
+    pub source_connected: bool,
+    pub control: ControlInfo,
+    pub last_command: Option<LastCommand>,
+    pub error: Option<String>,
+}
+
+fn json(v: &impl Serialize) -> Text {
+    Arc::from(
+        serde_json::to_string(v)
+            .unwrap_or_else(|_| "{}".into())
+            .as_str(),
+    )
+}
+
+fn wire(s: &telemetry_core::source::Sample) -> WireSample {
+    let validity = match s.validity {
+        SampleValidity::Valid => V_VALID,
+        SampleValidity::Invalid => V_INVALID,
+        SampleValidity::Stale => V_STALE,
+    };
+    if (validity == V_VALID || validity == V_STALE) && !s.value.is_finite() {
+        return WireSample {
+            t_ns: s.t_ns,
+            value: f64::NAN,
+            validity: V_INVALID,
+        };
+    }
+    WireSample {
+        t_ns: s.t_ns,
+        value: s.value,
+        validity,
+    }
+}
+
+/// Latest sample at or before `pos` (for snapshots): `(t, value, validity)`.
+fn latest_at(session: &Session, ch: usize, pos: i64) -> Option<(i64, Option<f64>, &'static str)> {
+    let c = session.channels.get(ch)?;
+    let n = c.len();
+    if n == 0 {
+        return None;
+    }
+    let i = c.timestamps.first_at_or_after(pos.saturating_add(1), n);
+    if i == 0 {
+        return None;
+    }
+    let t = c.timestamps.at(i - 1)?;
+    let (v, val) = c.value(i - 1)?;
+    let (v, label) = match val {
+        SampleValidity::Valid if v.is_finite() => (Some(v), "valid"),
+        SampleValidity::Stale if v.is_finite() => (Some(v), "stale"),
+        _ => (None, "invalid"),
+    };
+    Some((t, v, label))
+}
+
+enum Reject {
+    Busy,
+    StaleEpoch,
+    WrongSession,
+    Invalid,
+    NotReady,
+    SourceEnded,
+    TooLarge,
+}
+
+impl Reject {
+    fn code(&self) -> &'static str {
+        match self {
+            Reject::Busy => "busy",
+            Reject::StaleEpoch => "stale_epoch",
+            Reject::WrongSession => "wrong_session",
+            Reject::Invalid => "invalid",
+            Reject::NotReady => "not_ready",
+            Reject::SourceEnded => "source_ended",
+            Reject::TooLarge => "too_large",
+        }
+    }
+}
+
+fn valid_command_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+impl Hub {
+    pub fn new(catalog: Arc<Catalog>, auth: Arc<Auth>, limits: HubLimits) -> Arc<Hub> {
+        Arc::new(Hub {
+            inner: Mutex::new(Inner {
+                lifecycle: Lifecycle::Idle,
+                paused: false,
+                generation: 0,
+                epoch: 0,
+                position_ns: 0,
+                speed: 1.0,
+                source_connected: true,
+                headers_seen: 0,
+                session: None,
+                replay: None,
+                acc: [Vec::new(), Vec::new()],
+                seq: [0, 0],
+                clients: HashMap::new(),
+                next_client: 1,
+                last_command: None,
+                error: None,
+                last_frame: None,
+                rate_window: Vec::new(),
+                observed_hz: Vec::new(),
+            }),
+            control: tokio::sync::Mutex::new(()),
+            stats: HubStats::default(),
+            limits,
+            start: Instant::now(),
+            catalog,
+            auth,
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn now_us(&self) -> u64 {
+        self.start.elapsed().as_micros() as u64
+    }
+
+    pub fn set_initial_speed(&self, s: f64) {
+        self.lock().speed = s;
+    }
+
+    // ---------------------------------------------------------------- state
+
+    fn state_msg(&self, i: &Inner) -> StateMsg {
+        let operators = i
+            .clients
+            .values()
+            .filter(|c| !c.dead && c.role == Role::Operator)
+            .count();
+        StateMsg {
+            kind: "state",
+            lifecycle: i.lifecycle,
+            generation: i.generation,
+            epoch: i.epoch,
+            session_id: i.session.as_ref().map(|s| s.id.as_str().to_string()),
+            position_ns: i.position_ns,
+            duration_ns: i.session.as_ref().map_or(0, |s| s.item.duration_ns),
+            speed: i.speed,
+            mode: "replay",
+            synthetic: i.session.as_ref().is_some_and(|s| s.item.synthetic),
+            source_connected: i.source_connected,
+            control: ControlInfo {
+                enabled: self.auth.control_enabled,
+                operators,
+                viewers: i.clients.values().filter(|c| !c.dead).count() - operators,
+            },
+            last_command: i.last_command.clone(),
+            error: i.error.clone(),
+        }
+    }
+
+    pub fn state_value(&self) -> serde_json::Value {
+        let i = self.lock();
+        serde_json::to_value(self.state_msg(&i)).unwrap_or_default()
+    }
+
+    fn schema_text(&self, i: &Inner, c: &ClientEntry) -> Option<Text> {
+        let s = i.session.as_ref()?;
+        let subscribed: Vec<u32> = c
+            .subscribed
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b)
+            .map(|(k, _)| k as u32)
+            .collect();
+        let unavailable: Vec<&String> = c
+            .requested
+            .as_ref()
+            .map(|r| r.iter().filter(|id| !s.by_id.contains_key(*id)).collect())
+            .unwrap_or_default();
+        let text = format!(
+            "{{\"type\":\"schema\",\"epoch\":{},\"generation\":{},\"session\":{},\"channels\":{},\"subscribed\":{},\"unavailable\":{}}}",
+            i.epoch,
+            i.generation,
+            serde_json::to_string(&s.item).ok()?,
+            s.channels_json,
+            serde_json::to_string(&subscribed).ok()?,
+            serde_json::to_string(&unavailable).ok()?,
+        );
+        Some(Arc::from(text.as_str()))
+    }
+
+    fn snapshot_text(&self, i: &Inner, c: &ClientEntry) -> Option<Text> {
+        let s = i.session.as_ref()?;
+        let mut latest = Vec::new();
+        for (ch, on) in c.subscribed.iter().enumerate() {
+            if !on {
+                continue;
+            }
+            if let Some((t, v, val)) = latest_at(&s.session, ch, i.position_ns) {
+                latest.push(serde_json::json!({"ch": ch, "t_ns": t, "v": v, "validity": val}));
+            }
+        }
+        Some(json(&serde_json::json!({
+            "type": "snapshot",
+            "epoch": i.epoch,
+            "position_ns": i.position_ns,
+            "latest": latest,
+        })))
+    }
+
+    fn subscription(
+        &self,
+        s: Option<&LoadedSession>,
+        requested: &Option<Vec<String>>,
+    ) -> Arc<Vec<bool>> {
+        let Some(s) = s else {
+            return Arc::new(Vec::new());
+        };
+        let mut v = vec![false; s.infos.len()];
+        let mut n = 0;
+        match requested {
+            Some(ids) => {
+                for id in ids {
+                    if n >= self.limits.max_channels {
+                        break;
+                    }
+                    if let Some(&ix) = s.by_id.get(id)
+                        && !v[ix as usize]
+                    {
+                        v[ix as usize] = true;
+                        n += 1;
+                    }
+                }
+            }
+            None => {
+                for (k, info) in s.infos.iter().enumerate() {
+                    if n >= self.limits.max_channels {
+                        break;
+                    }
+                    if info.status == "available" && info.sample_count > 0 {
+                        v[k] = true;
+                        n += 1;
+                    }
+                }
+            }
+        }
+        Arc::new(v)
+    }
+
+    /// Push to one client's reliable queue; a full queue disconnects it.
+    fn send(&self, c: &mut ClientEntry, t: Text) {
+        if c.dead {
+            return;
+        }
+        match c.tx.try_send(t) {
+            Ok(()) => {
+                let depth = (RELIABLE_QUEUE - c.tx.capacity()) as u64;
+                c.slot
+                    .reliable_high_water
+                    .fetch_max(depth, Ordering::Relaxed);
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                c.dead = true;
+                self.stats.slow_disconnects.fetch_add(1, Ordering::Relaxed);
+                c.slot.kill(CLOSE_SLOW);
+            }
+            // The writer task already ended (socket closed) and unregisters
+            // the client next; not a slow client, so not counted as one.
+            Err(mpsc::error::TrySendError::Closed(_)) => c.dead = true,
+        }
+    }
+
+    fn broadcast_state(&self, i: &mut Inner) {
+        let t = json(&self.state_msg(i));
+        let ids: Vec<u64> = i.clients.keys().copied().collect();
+        for id in ids {
+            if let Some(mut c) = i.clients.remove(&id) {
+                self.send(&mut c, t.clone());
+                i.clients.insert(id, c);
+            }
+        }
+    }
+
+    /// Recompute subscriptions and send schema + snapshot to every client.
+    fn broadcast_schema(&self, i: &mut Inner, with_schema: bool) {
+        let ids: Vec<u64> = i.clients.keys().copied().collect();
+        for id in ids {
+            let Some(mut c) = i.clients.remove(&id) else {
+                continue;
+            };
+            if with_schema {
+                c.subscribed = self.subscription(i.session.as_ref(), &c.requested);
+                if let Some(t) = self.schema_text(i, &c) {
+                    self.send(&mut c, t);
+                }
+            }
+            if let Some(t) = self.snapshot_text(i, &c) {
+                self.send(&mut c, t);
+            }
+            i.clients.insert(id, c);
+        }
+    }
+
+    /// Discontinuity: new epoch, no old samples may leak.
+    fn bump_epoch(&self, i: &mut Inner) {
+        i.epoch = i.epoch.wrapping_add(1);
+        for acc in i.acc.iter_mut() {
+            for a in acc.iter_mut() {
+                *a = ChanAcc::default();
+            }
+        }
+        for c in i.clients.values() {
+            c.slot.clear();
+        }
+        for w in i.rate_window.iter_mut() {
+            *w = (0, i64::MIN, i64::MIN);
+        }
+    }
+
+    // -------------------------------------------------------------- clients
+
+    /// Register a WebSocket client. `welcome` is queued first, then state,
+    /// schema and snapshot, atomically with respect to hub broadcasts.
+    pub fn register(
+        &self,
+        rate_hz: u16,
+        role: Role,
+        session: Option<TokenHash>,
+        requested: Option<Vec<String>>,
+        welcome: Text,
+    ) -> Result<ClientHandle, &'static str> {
+        let rate_idx = rate_index(rate_hz).ok_or("bad_rate")?;
+        let mut i = self.lock();
+        let live = i.clients.values().filter(|c| !c.dead).count();
+        if live >= self.limits.max_clients {
+            self.stats.clients_rejected.fetch_add(1, Ordering::Relaxed);
+            return Err("too_many_clients");
+        }
+        let (tx, rx) = mpsc::channel(RELIABLE_QUEUE);
+        let slot = Arc::new(ClientSlot::new());
+        let id = i.next_client;
+        i.next_client += 1;
+        let subscribed = self.subscription(i.session.as_ref(), &requested);
+        let mut c = ClientEntry {
+            rate_idx,
+            role,
+            session,
+            requested,
+            subscribed,
+            tx,
+            slot: slot.clone(),
+            dead: false,
+            connected: Instant::now(),
+        };
+        self.send(&mut c, welcome);
+        i.clients.insert(id, c);
+        // Everyone sees the new viewer/operator count.
+        self.broadcast_state(&mut i);
+        if let Some(mut c) = i.clients.remove(&id) {
+            if let Some(t) = self.schema_text(&i, &c) {
+                self.send(&mut c, t);
+            }
+            if let Some(t) = self.snapshot_text(&i, &c) {
+                self.send(&mut c, t);
+            }
+            i.clients.insert(id, c);
+        }
+        Ok(ClientHandle {
+            id,
+            rate_hz,
+            slot,
+            rx,
+        })
+    }
+
+    pub fn subscribe(
+        &self,
+        id: u64,
+        requested: Option<Vec<String>>,
+        rate_hz: Option<u16>,
+    ) -> Result<(), &'static str> {
+        let rate_idx = match rate_hz {
+            Some(r) => Some(rate_index(r).ok_or("bad_rate")?),
+            None => None,
+        };
+        let mut i = self.lock();
+        let Some(mut c) = i.clients.remove(&id) else {
+            return Err("gone");
+        };
+        if let Some(r) = rate_idx {
+            c.rate_idx = r;
+            c.slot.clear();
+        }
+        c.requested = requested;
+        c.subscribed = self.subscription(i.session.as_ref(), &c.requested);
+        if let Some(t) = self.schema_text(&i, &c) {
+            self.send(&mut c, t);
+        }
+        if let Some(t) = self.snapshot_text(&i, &c) {
+            self.send(&mut c, t);
+        }
+        i.clients.insert(id, c);
+        Ok(())
+    }
+
+    /// Subscription bitmap for encoding (by channel index).
+    pub fn subscribed(&self, id: u64) -> Arc<Vec<bool>> {
+        self.lock()
+            .clients
+            .get(&id)
+            .map(|c| c.subscribed.clone())
+            .unwrap_or_default()
+    }
+
+    /// Current epoch (writer tasks drop frames of other epochs).
+    pub fn epoch(&self) -> u32 {
+        self.lock().epoch
+    }
+
+    /// Queue a reliable message for one client.
+    pub fn send_to(&self, id: u64, t: Text) {
+        let mut i = self.lock();
+        if let Some(mut c) = i.clients.remove(&id) {
+            self.send(&mut c, t);
+            i.clients.insert(id, c);
+        }
+    }
+
+    pub fn unregister(&self, id: u64) {
+        let mut i = self.lock();
+        if i.clients.remove(&id).is_some() {
+            self.broadcast_state(&mut i);
+        }
+    }
+
+    /// Close WebSockets of a logged-out session (`target`), or of every
+    /// session except `keep` (`target = None`, revoke-all).
+    pub fn revoke_session(&self, target: Option<&TokenHash>, keep: Option<&TokenHash>) {
+        let i = self.lock();
+        for c in i.clients.values() {
+            let Some(s) = &c.session else { continue };
+            let hit = match target {
+                Some(t) => t == s,
+                None => keep != Some(s),
+            };
+            if hit {
+                c.slot.kill(CLOSE_AUTH);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- ticks
+
+    /// Called at 60 Hz wall time; flushes the 30 Hz stream every 2nd tick.
+    pub fn tick(&self, n: u64) {
+        let now_us = self.now_us();
+        let mut i = self.lock();
+        for (r, &rate_hz) in RATE_HZ.iter().enumerate() {
+            if r == 1 && !n.is_multiple_of(2) {
+                continue;
+            }
+            let has_data = i.acc[r].iter().any(|a| !a.samples.is_empty());
+            if i.lifecycle != Lifecycle::Playing && !has_data {
+                continue;
+            }
+            let mut blocks = Vec::new();
+            let mut oldest = u64::MAX;
+            for (ch, a) in i.acc[r].iter_mut().enumerate() {
+                if a.samples.is_empty() {
+                    continue;
+                }
+                let acc = std::mem::take(a);
+                oldest = oldest.min(acc.oldest_ingest_us);
+                let samples = decimate(&acc.samples, K_PER_FRAME);
+                let decimated = acc.represented as usize > samples.len();
+                if decimated {
+                    self.stats.decimated_blocks.fetch_add(1, Ordering::Relaxed);
+                }
+                blocks.push(FrameBlock {
+                    channel: ch as u32,
+                    decimated,
+                    represented: acc.represented,
+                    samples,
+                });
+            }
+            i.seq[r] += 1;
+            let frame = Arc::new(HubFrame {
+                epoch: i.epoch,
+                rate_hz,
+                seq: i.seq[r],
+                position_ns: i.position_ns,
+                flush_us: now_us,
+                oldest_ingest_us: if oldest == u64::MAX { 0 } else { oldest },
+                blocks,
+            });
+            self.stats.frames[r].fetch_add(1, Ordering::Relaxed);
+            for c in i.clients.values() {
+                if !c.dead && c.rate_idx == r {
+                    c.slot.push_frame(frame.clone());
+                }
+            }
+            i.last_frame = Some(Instant::now());
+        }
+        if n.is_multiple_of(60) {
+            self.heartbeat(&mut i, now_us);
+        }
+    }
+
+    fn heartbeat(&self, i: &mut Inner, now_us: u64) {
+        let ids: Vec<u64> = i.clients.keys().copied().collect();
+        for id in ids {
+            let Some(mut c) = i.clients.remove(&id) else {
+                continue;
+            };
+            if let Some(h) = &c.session
+                && self.auth.lookup_hash(h, false).is_none()
+            {
+                c.dead = true;
+                c.slot.kill(CLOSE_AUTH);
+            }
+            let t = json(&serde_json::json!({
+                "type": "heartbeat",
+                "epoch": i.epoch,
+                "position_ns": i.position_ns,
+                "frame_seq": i.seq[c.rate_idx],
+                "server_us": now_us,
+                "lifecycle": i.lifecycle,
+            }));
+            self.send(&mut c, t);
+            i.clients.insert(id, c);
+        }
+    }
+
+    // ----------------------------------------------------------------- pump
+
+    fn on_event(&self, generation: u64, ev: SourceEvent) {
+        let now_us = self.now_us();
+        let mut i = self.lock();
+        if i.generation != generation {
+            return; // stale pump of a replaced source
+        }
+        match ev {
+            SourceEvent::Header(_) => {
+                i.headers_seen += 1;
+                if i.headers_seen > 1 {
+                    // Reconnect: fresh epoch, schema and snapshot.
+                    self.stats.reconnects.fetch_add(1, Ordering::Relaxed);
+                    self.bump_epoch(&mut i);
+                    i.source_connected = true;
+                    self.broadcast_state(&mut i);
+                    self.broadcast_schema(&mut i, true);
+                }
+            }
+            SourceEvent::Samples(v) => {
+                self.stats
+                    .samples_in
+                    .fetch_add(v.len() as u64, Ordering::Relaxed);
+                let nch = i.acc[0].len();
+                for s in &v {
+                    let ch = s.channel as usize;
+                    if ch >= nch {
+                        continue;
+                    }
+                    let w = wire(s);
+                    i.acc[0][ch].push(w, now_us);
+                    i.acc[1][ch].push(w, now_us);
+                    if s.t_ns > i.position_ns {
+                        i.position_ns = s.t_ns;
+                    }
+                    let win = &mut i.rate_window[ch];
+                    if win.1 == i64::MIN {
+                        *win = (0, s.t_ns, s.t_ns);
+                    }
+                    win.0 += 1;
+                    win.2 = s.t_ns;
+                    if win.2 - win.1 >= RATE_WINDOW_NS {
+                        let hz = (win.0.saturating_sub(1)) as f64 * 1e9 / (win.2 - win.1) as f64;
+                        *win = (0, i64::MIN, i64::MIN);
+                        i.observed_hz[ch] = hz as f32;
+                    }
+                }
+            }
+            SourceEvent::Gap {
+                channels, from_ns, ..
+            } => {
+                let all: Vec<u32> = (0..i.acc[0].len() as u32).collect();
+                for ch in channels.unwrap_or(all) {
+                    for r in 0..2 {
+                        if let Some(a) = i.acc[r].get_mut(ch as usize) {
+                            a.push(WireSample::gap(from_ns), now_us);
+                        }
+                    }
+                }
+            }
+            SourceEvent::Disconnected { at_ns } => {
+                for r in 0..2 {
+                    for a in i.acc[r].iter_mut() {
+                        a.push(WireSample::gap(at_ns), now_us);
+                    }
+                }
+                i.source_connected = false;
+                self.broadcast_state(&mut i);
+            }
+            SourceEvent::Paused { at_ns } => {
+                i.paused = true;
+                i.position_ns = at_ns.max(0);
+                if i.lifecycle != Lifecycle::Seeking {
+                    i.lifecycle = Lifecycle::Paused;
+                }
+                self.broadcast_state(&mut i);
+            }
+            SourceEvent::Resumed { .. } => {
+                i.paused = false;
+                if i.lifecycle != Lifecycle::Seeking {
+                    i.lifecycle = Lifecycle::Playing;
+                }
+                self.broadcast_state(&mut i);
+            }
+            SourceEvent::Seeked { to_ns, .. } => {
+                self.bump_epoch(&mut i);
+                i.position_ns = to_ns;
+                i.lifecycle = if i.paused {
+                    Lifecycle::Paused
+                } else {
+                    Lifecycle::Playing
+                };
+                self.broadcast_state(&mut i);
+                self.broadcast_schema(&mut i, false);
+            }
+            SourceEvent::SpeedChanged { speed } => {
+                if let Some(Speed::Factor(f)) = Speed::parse(&speed) {
+                    i.speed = f;
+                }
+                self.broadcast_state(&mut i);
+            }
+            SourceEvent::Looped { .. } => {
+                self.bump_epoch(&mut i);
+                i.position_ns = 0;
+                self.broadcast_state(&mut i);
+                self.broadcast_schema(&mut i, false);
+            }
+            SourceEvent::Ended { reason } => {
+                match reason {
+                    EndReason::Completed => {
+                        i.lifecycle = Lifecycle::Ended;
+                    }
+                    EndReason::Cancelled => {
+                        i.lifecycle = Lifecycle::Ready;
+                    }
+                    EndReason::Error(m) => {
+                        i.lifecycle = Lifecycle::Error;
+                        i.error = Some(format!("replay error: {m}"));
+                    }
+                }
+                i.paused = false;
+                self.broadcast_state(&mut i);
+            }
+        }
+    }
+
+    fn on_closed(&self, generation: u64) {
+        let mut i = self.lock();
+        if i.generation == generation
+            && matches!(
+                i.lifecycle,
+                Lifecycle::Playing | Lifecycle::Paused | Lifecycle::Seeking
+            )
+        {
+            i.lifecycle = Lifecycle::Error;
+            i.error = Some("replay source closed unexpectedly".into());
+            self.broadcast_state(&mut i);
+        }
+    }
+
+    fn spawn_pump(
+        self: &Arc<Self>,
+        generation: u64,
+        mut handle: telemetry_replay::ReplayHandle,
+        stop: Arc<AtomicBool>,
+    ) -> std::io::Result<JoinHandle<()>> {
+        let hub = self.clone();
+        std::thread::Builder::new()
+            .name("simtel-pump".into())
+            .spawn(move || {
+                loop {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match handle.next_event(Duration::from_millis(50)) {
+                        Ok(Some(ev)) => {
+                            let end = matches!(ev, SourceEvent::Ended { .. });
+                            hub.on_event(generation, ev);
+                            if end {
+                                break;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            hub.on_closed(generation);
+                            break;
+                        }
+                    }
+                }
+                // Drop cancels, drains and joins the engine thread.
+                drop(handle);
+            })
+    }
+
+    // ------------------------------------------------------------- commands
+
+    fn reject(&self, cmd: &Command, r: Reject) -> CommandResponse {
+        match r {
+            Reject::Busy => self.stats.rejects_busy.fetch_add(1, Ordering::Relaxed),
+            Reject::StaleEpoch => self
+                .stats
+                .rejects_stale_epoch
+                .fetch_add(1, Ordering::Relaxed),
+            _ => self.stats.rejects_other.fetch_add(1, Ordering::Relaxed),
+        };
+        let mut i = self.lock();
+        i.last_command = Some(LastCommand {
+            id: cmd.id.clone(),
+            op: cmd.op.clone(),
+            result: format!("rejected: {}", r.code()),
+        });
+        let state = serde_json::to_value(self.state_msg(&i)).unwrap_or_default();
+        CommandResponse {
+            id: cmd.id.clone(),
+            result: "rejected",
+            reason: Some(r.code()),
+            state,
+        }
+    }
+
+    fn ok(&self, cmd: &Command, result: &'static str) -> CommandResponse {
+        let mut i = self.lock();
+        i.last_command = Some(LastCommand {
+            id: cmd.id.clone(),
+            op: cmd.op.clone(),
+            result: result.into(),
+        });
+        self.broadcast_state(&mut i);
+        let state = serde_json::to_value(self.state_msg(&i)).unwrap_or_default();
+        CommandResponse {
+            id: cmd.id.clone(),
+            result,
+            reason: None,
+            state,
+        }
+    }
+
+    fn try_control(&self, c: Control) -> Result<(), Reject> {
+        self.try_control_set(c, None)
+    }
+
+    /// Send a control and, if accepted, set the lifecycle under the same
+    /// lock, so the pump cannot apply the engine's answer (e.g. `Seeked`)
+    /// in between and have it overwritten.
+    fn try_control_set(&self, c: Control, then: Option<Lifecycle>) -> Result<(), Reject> {
+        let mut i = self.lock();
+        let Some(r) = i.replay.as_ref() else {
+            return Err(Reject::NotReady);
+        };
+        match r.controller.try_send(c) {
+            Ok(()) => {
+                if let Some(l) = then {
+                    i.lifecycle = l;
+                }
+                Ok(())
+            }
+            Err(ControlError::Full(_)) => Err(Reject::Busy),
+            Err(ControlError::Closed(_)) => Err(Reject::SourceEnded),
+        }
+    }
+
+    /// Validate and apply a replay command (role/CSRF already checked).
+    pub async fn command(self: &Arc<Self>, cmd: Command) -> CommandResponse {
+        if !valid_command_id(&cmd.id) {
+            let mut c = cmd;
+            c.id = "invalid".into();
+            return self.reject(&c, Reject::Invalid);
+        }
+        let Ok(_guard) = self.control.try_lock() else {
+            return self.reject(&cmd, Reject::Busy);
+        };
+        if cmd.op == "select" {
+            return self.cmd_select(&cmd).await;
+        }
+        if cmd.op == "stop" {
+            if let Err(r) = self.check_session(&cmd) {
+                return self.reject(&cmd, r);
+            }
+            self.stop_current().await;
+            {
+                let mut i = self.lock();
+                if i.session.is_some() {
+                    i.generation += 1;
+                    self.bump_epoch(&mut i);
+                    i.lifecycle = Lifecycle::Ready;
+                    i.paused = false;
+                    i.position_ns = 0;
+                    self.broadcast_state(&mut i);
+                    self.broadcast_schema(&mut i, false);
+                }
+            }
+            return self.ok(&cmd, "applied");
+        }
+        if let Err(r) = self.check_session(&cmd) {
+            return self.reject(&cmd, r);
+        }
+        let needs_epoch = matches!(cmd.op.as_str(), "pause" | "resume" | "seek" | "restart");
+        if needs_epoch {
+            match cmd.epoch {
+                None => return self.reject(&cmd, Reject::Invalid),
+                Some(e) if e != self.epoch() => return self.reject(&cmd, Reject::StaleEpoch),
+                _ => {}
+            }
+        }
+        let lifecycle = self.lock().lifecycle;
+        let res: Result<&'static str, Reject> = match cmd.op.as_str() {
+            "play" => match lifecycle {
+                Lifecycle::Ready | Lifecycle::Ended => {
+                    let pos = if lifecycle == Lifecycle::Ended {
+                        0
+                    } else {
+                        self.lock().position_ns
+                    };
+                    self.start_replay(pos).await.map(|_| "applied")
+                }
+                Lifecycle::Paused => self.try_control(Control::Resume).map(|_| "accepted"),
+                Lifecycle::Playing => Ok("applied"),
+                Lifecycle::Seeking => self.try_control(Control::Resume).map(|_| "accepted"),
+                _ => Err(Reject::NotReady),
+            },
+            "pause" => match lifecycle {
+                Lifecycle::Playing | Lifecycle::Seeking => {
+                    self.try_control(Control::Pause).map(|_| "accepted")
+                }
+                Lifecycle::Paused => Ok("applied"),
+                _ => Err(Reject::NotReady),
+            },
+            "resume" => match lifecycle {
+                Lifecycle::Paused | Lifecycle::Seeking => {
+                    self.try_control(Control::Resume).map(|_| "accepted")
+                }
+                Lifecycle::Playing => Ok("applied"),
+                _ => Err(Reject::NotReady),
+            },
+            "seek" => {
+                let duration = self
+                    .lock()
+                    .session
+                    .as_ref()
+                    .map_or(0, |s| s.item.duration_ns);
+                match cmd.position_ns {
+                    Some(p) if p.is_finite() && p >= 0.0 && p <= duration as f64 => {
+                        let p = p as i64;
+                        match lifecycle {
+                            Lifecycle::Playing | Lifecycle::Paused | Lifecycle::Seeking => self
+                                .try_control_set(Control::Seek(p), Some(Lifecycle::Seeking))
+                                .map(|_| "accepted"),
+                            Lifecycle::Ready | Lifecycle::Ended => {
+                                let mut i = self.lock();
+                                if lifecycle == Lifecycle::Ended {
+                                    i.generation += 1;
+                                }
+                                self.bump_epoch(&mut i);
+                                i.position_ns = p;
+                                i.lifecycle = Lifecycle::Ready;
+                                self.broadcast_state(&mut i);
+                                self.broadcast_schema(&mut i, false);
+                                Ok("applied")
+                            }
+                            _ => Err(Reject::NotReady),
+                        }
+                    }
+                    _ => Err(Reject::Invalid),
+                }
+            }
+            "speed" => match cmd.speed {
+                Some(s) if SPEEDS.contains(&s) => match lifecycle {
+                    Lifecycle::Playing | Lifecycle::Paused | Lifecycle::Seeking => self
+                        .try_control(Control::SetSpeed(Speed::Factor(s)))
+                        .map(|_| "accepted"),
+                    Lifecycle::Ready | Lifecycle::Ended => {
+                        self.lock().speed = s;
+                        Ok("applied")
+                    }
+                    _ => Err(Reject::NotReady),
+                },
+                _ => Err(Reject::Invalid),
+            },
+            "restart" => match lifecycle {
+                Lifecycle::Playing | Lifecycle::Paused | Lifecycle::Seeking => {
+                    match self.try_control_set(Control::Seek(0), Some(Lifecycle::Seeking)) {
+                        Ok(()) => self.try_control(Control::Resume).map(|_| "accepted"),
+                        Err(e) => Err(e),
+                    }
+                }
+                Lifecycle::Ready | Lifecycle::Ended => {
+                    self.start_replay(0).await.map(|_| "applied")
+                }
+                _ => Err(Reject::NotReady),
+            },
+            _ => Err(Reject::Invalid),
+        };
+        match res {
+            Ok(r) => self.ok(&cmd, r),
+            Err(r) => self.reject(&cmd, r),
+        }
+    }
+
+    fn check_session(&self, cmd: &Command) -> Result<(), Reject> {
+        let i = self.lock();
+        let Some(s) = i.session.as_ref() else {
+            return Err(Reject::NotReady);
+        };
+        match &cmd.session_id {
+            Some(id) if id == s.id.as_str() => Ok(()),
+            Some(_) => Err(Reject::WrongSession),
+            None => Err(Reject::Invalid),
+        }
+    }
+
+    async fn cmd_select(self: &Arc<Self>, cmd: &Command) -> CommandResponse {
+        let Some(id) = cmd.session_id.as_deref().and_then(SessionId::parse) else {
+            return self.reject(cmd, Reject::Invalid);
+        };
+        let r = self.select(id).await;
+        match r {
+            Ok(()) => self.ok(cmd, "applied"),
+            Err(r) => self.reject(cmd, r),
+        }
+    }
+
+    /// Select (load) a session. Used by commands and by `--session`.
+    async fn select(self: &Arc<Self>, id: SessionId) -> Result<(), Reject> {
+        let cat = self.catalog.clone();
+        let id2 = id.clone();
+        let items = tokio::task::spawn_blocking(move || cat.list())
+            .await
+            .map_err(|_| Reject::Busy)?
+            .map_err(|_| Reject::Invalid)?;
+        let Some(item) = items.iter().find(|i| i.id == id2.as_str()).cloned() else {
+            return Err(Reject::Invalid);
+        };
+        if item.total_samples > self.limits.max_session_samples {
+            return Err(Reject::TooLarge);
+        }
+        self.stop_current().await;
+        {
+            let mut i = self.lock();
+            i.generation += 1;
+            i.session = None;
+            i.lifecycle = Lifecycle::Loading;
+            i.error = None;
+            i.position_ns = 0;
+            self.bump_epoch(&mut i);
+            self.broadcast_state(&mut i);
+        }
+        let cat = self.catalog.clone();
+        let loaded = tokio::task::spawn_blocking(move || cat.load(&id2)).await;
+        let session = match loaded {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                let mut i = self.lock();
+                i.lifecycle = Lifecycle::Error;
+                i.error = Some(match e {
+                    CatalogError::NotFound => "session not found".into(),
+                    CatalogError::Store(_) => "session could not be loaded (see server log)".into(),
+                });
+                if let CatalogError::Store(e) = &e {
+                    // Store errors can contain file paths: log a category only.
+                    eprintln!(
+                        "simtel serve: load {id} failed: {}",
+                        crate::catalog::redact(e)
+                    );
+                }
+                self.broadcast_state(&mut i);
+                return Err(Reject::NotReady);
+            }
+            Err(_) => {
+                // The blocking load task failed (panicked): do not leave the
+                // source in Loading without a session.
+                let mut i = self.lock();
+                i.lifecycle = Lifecycle::Error;
+                i.error = Some("session could not be loaded (internal error)".into());
+                self.broadcast_state(&mut i);
+                return Err(Reject::NotReady);
+            }
+        };
+        let infos: Vec<ChannelInfo> = session.meta.channels.iter().map(channel_info).collect();
+        let channels_json = serde_json::to_string(&infos).unwrap_or_else(|_| "[]".into());
+        let by_id = infos.iter().map(|c| (c.id.clone(), c.index)).collect();
+        let n = infos.len();
+        let mut i = self.lock();
+        i.generation += 1;
+        i.session = Some(LoadedSession {
+            id,
+            session: Arc::new(session),
+            item,
+            infos,
+            channels_json,
+            by_id,
+        });
+        i.acc = [
+            (0..n).map(|_| ChanAcc::default()).collect(),
+            (0..n).map(|_| ChanAcc::default()).collect(),
+        ];
+        i.rate_window = vec![(0, i64::MIN, i64::MIN); n];
+        i.observed_hz = vec![0.0; n];
+        self.bump_epoch(&mut i);
+        i.lifecycle = Lifecycle::Ready;
+        i.paused = false;
+        i.position_ns = 0;
+        self.broadcast_state(&mut i);
+        self.broadcast_schema(&mut i, true);
+        Ok(())
+    }
+
+    async fn start_replay(self: &Arc<Self>, pos: i64) -> Result<(), Reject> {
+        self.stop_current().await;
+        let mut i = self.lock();
+        let Some(s) = i.session.as_ref() else {
+            return Err(Reject::NotReady);
+        };
+        if !s.item.non_empty {
+            return Err(Reject::NotReady);
+        }
+        let mut cfg = ReplayConfig {
+            speed: Speed::Factor(i.speed),
+            ..ReplayConfig::default()
+        };
+        if pos > 0 {
+            cfg.scripted.push(ScheduledControl {
+                at_clock_ns: 0,
+                control: Control::Seek(pos),
+            });
+        }
+        let handle = telemetry_replay::spawn(
+            s.session.clone(),
+            cfg,
+            telemetry_replay::clock::RealClock::new(),
+        )
+        .map_err(|_| Reject::NotReady)?;
+        i.generation += 1;
+        let generation = i.generation;
+        let controller = handle.controller();
+        let stop = Arc::new(AtomicBool::new(false));
+        let Ok(pump) = self.spawn_pump(generation, handle, stop.clone()) else {
+            // Spawning the pump thread failed; the engine handle was dropped
+            // (cancelled). Stay Ready rather than claim Playing.
+            return Err(Reject::Busy);
+        };
+        self.bump_epoch(&mut i);
+        i.headers_seen = 0;
+        i.source_connected = true;
+        i.paused = false;
+        i.lifecycle = Lifecycle::Playing;
+        i.position_ns = pos;
+        i.error = None;
+        i.replay = Some(ActiveReplay {
+            controller,
+            pump: Some(pump),
+            stop,
+        });
+        self.broadcast_state(&mut i);
+        self.broadcast_schema(&mut i, false);
+        Ok(())
+    }
+
+    /// Cancel the active replay (out of band, works with saturated queues)
+    /// and join its threads on a blocking worker with a bounded wait.
+    async fn stop_current(&self) -> bool {
+        let active = {
+            let mut i = self.lock();
+            let a = i.replay.take();
+            if a.is_some() {
+                // Stale events of the old pump are ignored from now on.
+                i.generation += 1;
+            }
+            a
+        };
+        let Some(mut a) = active else {
+            return true;
+        };
+        a.controller.cancel();
+        a.stop.store(true, Ordering::SeqCst);
+        let Some(join) = a.pump.take() else {
+            return true;
+        };
+        let waited = tokio::time::timeout(
+            STOP_TIMEOUT,
+            tokio::task::spawn_blocking(move || join.join().is_ok()),
+        )
+        .await;
+        match waited {
+            Ok(Ok(true)) => true,
+            _ => {
+                self.stats.stop_timeouts.fetch_add(1, Ordering::Relaxed);
+                eprintln!("simtel serve: replay did not stop within {STOP_TIMEOUT:?}");
+                false
+            }
+        }
+    }
+
+    /// In-process owner control at startup (`--session`, `--autoplay`).
+    pub async fn startup_select(self: &Arc<Self>, id: &str, autoplay: bool) -> Result<(), String> {
+        let sid = SessionId::parse(id).ok_or_else(|| format!("invalid session id {id:?}"))?;
+        let _g = self.control.lock().await;
+        self.select(sid)
+            .await
+            .map_err(|r| format!("cannot select {id}: {}", r.code()))?;
+        if autoplay {
+            self.start_replay(0)
+                .await
+                .map_err(|r| format!("cannot start {id}: {}", r.code()))?;
+        }
+        Ok(())
+    }
+
+    /// Stop the source and close every client. Returns whether the replay
+    /// stopped within the bound.
+    pub async fn shutdown(&self) -> bool {
+        let stopped = self.stop_current().await;
+        let i = self.lock();
+        for c in i.clients.values() {
+            c.slot.kill(CLOSE_SHUTDOWN);
+        }
+        stopped
+    }
+
+    pub fn client_count(&self) -> usize {
+        self.lock().clients.len()
+    }
+
+    /// Bounded diagnostics snapshot.
+    pub fn diagnostics(&self) -> serde_json::Value {
+        // Read /proc before taking the hub lock so the tick is never delayed
+        // by file I/O.
+        let process = crate::diag::process();
+        let i = self.lock();
+        let channels: Vec<serde_json::Value> = i
+            .session
+            .as_ref()
+            .map(|s| {
+                s.infos
+                    .iter()
+                    .take(256)
+                    .zip(i.observed_hz.iter())
+                    .map(|(c, hz)| {
+                        serde_json::json!({"id": c.id, "nominal_hz": c.nominal_hz, "observed_hz": hz})
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let clients: Vec<serde_json::Value> = i
+            .clients
+            .iter()
+            .map(|(id, c)| {
+                serde_json::json!({
+                    "id": id,
+                    "rate_hz": RATE_HZ[c.rate_idx],
+                    "role": c.role,
+                    "frames_sent": c.slot.sent_frames.load(Ordering::Relaxed),
+                    "frames_replaced": c.slot.replaced.load(Ordering::Relaxed),
+                    "reliable_high_water": c.slot.reliable_high_water.load(Ordering::Relaxed),
+                    "subscribed": c.subscribed.iter().filter(|b| **b).count(),
+                    "connected_s": c.connected.elapsed().as_secs(),
+                })
+            })
+            .collect();
+        let st = &self.stats;
+        serde_json::json!({
+            "source": {
+                "lifecycle": i.lifecycle,
+                "generation": i.generation,
+                "epoch": i.epoch,
+                "position_ns": i.position_ns,
+                "session_id": i.session.as_ref().map(|s| s.id.as_str().to_string()),
+            },
+            "samples_in": st.samples_in.load(Ordering::Relaxed),
+            "frames": {"60": st.frames[0].load(Ordering::Relaxed), "30": st.frames[1].load(Ordering::Relaxed)},
+            "decimated_blocks": st.decimated_blocks.load(Ordering::Relaxed),
+            "channels": channels,
+            "clients": clients,
+            "client_limit": self.limits.max_clients,
+            "clients_rejected": st.clients_rejected.load(Ordering::Relaxed),
+            "slow_disconnects": st.slow_disconnects.load(Ordering::Relaxed),
+            "write_timeouts": st.write_timeouts.load(Ordering::Relaxed),
+            "incoming_throttled": st.incoming_throttled.load(Ordering::Relaxed),
+            "control_rejects": {
+                "busy": st.rejects_busy.load(Ordering::Relaxed),
+                "stale_epoch": st.rejects_stale_epoch.load(Ordering::Relaxed),
+                "other": st.rejects_other.load(Ordering::Relaxed),
+            },
+            "source_reconnects": st.reconnects.load(Ordering::Relaxed),
+            "stop_timeouts": st.stop_timeouts.load(Ordering::Relaxed),
+            "pairing_failures": self.auth.pairing_failures.load(Ordering::Relaxed),
+            "auth_sessions": self.auth.session_count(),
+            "last_frame_age_ms": i.last_frame.map(|t| t.elapsed().as_millis() as u64),
+            "process": process,
+        })
+    }
+}
