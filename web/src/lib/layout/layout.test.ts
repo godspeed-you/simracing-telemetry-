@@ -9,6 +9,9 @@ import {
   migrate,
   overlaps,
   reflow,
+  splitSidebar,
+  straddles,
+  fits,
   tryPlace,
   validateProfile,
   validateVariant,
@@ -327,5 +330,89 @@ describe('editor', () => {
     e.resize('drive-trace', 0, -1);
     expect(e.draft.variants.wide).toEqual(user().variants.wide);
     expect(e.draft.variants.compact!.widgets.find((w) => w.id === 'drive-trace')!.h).toBe(8);
+  });
+});
+
+describe('sidebar (CR-006)', () => {
+  const analysis = () => presets().find((p) => p.id === 'preset-analysis')!;
+  const user = (): Profile => ({ ...structuredClone(analysis()), id: 'p-a', name: 'A', builtin: false });
+
+  it('Analysis puts catalog and quality in a 3-column sidebar on every variant', () => {
+    for (const bp of ['wide', 'compact'] as const) {
+      const v = analysis().variants[bp]!;
+      expect(v.sidebar).toBe(3);
+      const { side, main } = splitSidebar(v);
+      expect(side.map((w) => w.type).sort()).toEqual(['data.quality', 'session.catalog']);
+      expect(main.every((w) => w.x === 3 && w.w === 9)).toBe(true);
+      expect(() => validateVariant(v)).not.toThrow();
+    }
+    // Portrait (derived) keeps the regions apart, so the sidebar can still
+    // open as a drawer, and the plots span the whole main region.
+    const p = variantFor(analysis(), 'portrait', minHeight);
+    expect(p.derived).toBe(true);
+    expect(p.variant.sidebar).toBe(3);
+    expect(() => validateVariant(p.variant)).not.toThrow();
+    expect(splitSidebar(p.variant).main.every((w) => w.x === 3 && w.w === 9)).toBe(true);
+  });
+
+  it('validates the boundary and keeps older profiles valid', () => {
+    const v = analysis().variants.wide!;
+    expect(() => validateVariant({ ...v, sidebar: 0 })).toThrow(LayoutError);
+    expect(() => validateVariant({ ...v, sidebar: 7 })).toThrow(LayoutError);
+    expect(() => validateVariant({ ...v, sidebar: 2.5 })).toThrow(LayoutError);
+    // Column 2 cuts through the 3-wide catalog.
+    expect(() => validateVariant({ ...v, sidebar: 2 })).toThrow(/crosses the sidebar boundary/);
+    // A profile without the field (all SPEC-002 v0.0.2-candidate and older
+    // profiles) validates unchanged and has no sidebar.
+    const { sidebar: _s, ...old } = v;
+    void _s;
+    const back = validateVariant(JSON.parse(JSON.stringify(old)));
+    expect(back.sidebar).toBeUndefined();
+    expect(back).toEqual(old);
+    // null (e.g. hand-edited export) is the same as absent.
+    expect(validateVariant({ ...old, sidebar: null }).sidebar).toBeUndefined();
+    // The field round-trips through a stored profile.
+    const prof = validateProfile(JSON.parse(JSON.stringify(user())));
+    expect(prof.variants.wide!.sidebar).toBe(3);
+  });
+
+  it('collision checks reject placements across the sidebar edge', () => {
+    const v = analysis().variants.wide!;
+    expect(straddles({ x: 2, y: 0, w: 2, h: 1 }, 3)).toBe(true);
+    expect(straddles({ x: 3, y: 0, w: 2, h: 1 }, 3)).toBe(false);
+    expect(straddles({ x: 2, y: 0, w: 2, h: 1 }, undefined)).toBe(false);
+    expect(fits([], { x: 1, y: 0, w: 4, h: 2 }, 32, undefined, 3)).toBe(false);
+    expect(fits([], { x: 1, y: 0, w: 4, h: 2 }, 32)).toBe(true);
+    // Widen the catalog into the main region: rejected, layout retained.
+    expect(tryPlace(v, 'ana-catalog', { x: 0, y: 0, w: 4, h: 20 }, { w: 3, h: 6 })).toBeNull();
+    const freed = v.widgets.filter((w) => w.id !== 'ana-catalog');
+    const spot = findFree(freed, 2, 6, 32, 3)!;
+    expect(spot).toEqual({ x: 0, y: 0 });
+    expect(findFree(freed, 4, 6, 32, 3)).toBeNull();
+  });
+
+  it('editor: set/remove the sidebar, keyboard moves jump the edge', () => {
+    const e = new Editor(user(), 'wide');
+    expect(e.setSidebar(2)).toBe(false); // would cut the catalog
+    expect(e.variant.sidebar).toBe(3);
+    expect(e.setSidebar(0)).toBe(true);
+    expect(e.variant.sidebar).toBeUndefined();
+    e.undo();
+    expect(e.variant.sidebar).toBe(3);
+    // Free the main region next to the quality panel (rows 20–32), then
+    // move it across the edge with one key press each way: it lands right
+    // of the sidebar or back inside it, never on the boundary.
+    e.remove('ana-steer');
+    e.remove('ana-g');
+    e.remove('ana-extra');
+    expect(e.move('ana-quality', 1, 0)).toBe(true);
+    expect(e.variant.widgets.find((w) => w.id === 'ana-quality')!.x).toBe(3);
+    expect(e.move('ana-quality', -1, 0)).toBe(true);
+    expect(e.variant.widgets.find((w) => w.id === 'ana-quality')!.x).toBe(0);
+    // Added widgets never straddle the edge.
+    const id = e.add('plot.gg')!;
+    const g = e.variant.widgets.find((w) => w.id === id)!;
+    expect(straddles(g, 3)).toBe(false);
+    expect(() => validateVariant(JSON.parse(JSON.stringify(e.variant)))).not.toThrow();
   });
 });

@@ -16,10 +16,15 @@ export interface Prefs {
   rateHz: 30 | 60;
   safePalette: boolean;
   controlsOpen: boolean;
+  /** Profiles whose sidebar is collapsed on wide screens (per profile). */
+  collapsedSidebars: string[];
 }
 
+const MAX_COLLAPSED = 50;
+const PROFILE_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
 function loadPrefs(): Prefs {
-  const d: Prefs = { rateHz: 60, safePalette: false, controlsOpen: false };
+  const d: Prefs = { rateHz: 60, safePalette: false, controlsOpen: false, collapsedSidebars: [] };
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw || raw.length > 4096) return d;
@@ -28,6 +33,9 @@ function loadPrefs(): Prefs {
       rateHz: o.rateHz === 30 ? 30 : 60,
       safePalette: o.safePalette === true,
       controlsOpen: o.controlsOpen === true,
+      collapsedSidebars: Array.isArray(o.collapsedSidebars)
+        ? o.collapsedSidebars.filter((x): x is string => typeof x === 'string' && PROFILE_ID_RE.test(x)).slice(-MAX_COLLAPSED)
+        : [],
     };
   } catch {
     return d;
@@ -48,7 +56,7 @@ export class AppCtx {
   cmdError = $state<string | null>(null);
   /** Bumped to make catalog widgets refetch. */
   catalogNonce = $state(0);
-  drawer = $state<'none' | 'sessions' | 'settings' | 'pair'>('none');
+  drawer = $state<'none' | 'sessions' | 'settings' | 'pair' | 'sidebar'>('none');
 
   /** Profile currently displayed (editor draft while editing). */
   get shown(): Profile {
@@ -58,6 +66,42 @@ export class AppCtx {
   get layout() {
     if (this.editor) return { variant: this.editor.variant, derived: this.editor.derived };
     return variantFor(this.profiles.active, this.bp, minHeight);
+  }
+
+  // ------------------------------------------------------------ sidebar
+  /** The displayed layout has a collapsible sidebar (not while editing). */
+  get hasSidebar(): boolean {
+    return !!this.layout.variant.sidebar && !this.editor;
+  }
+
+  /** Wide screens show the sidebar inline; smaller ones as a drawer. */
+  get sidebarInline(): boolean {
+    return this.bp === 'wide';
+  }
+
+  get sidebarCollapsed(): boolean {
+    return this.prefs.collapsedSidebars.includes(this.profiles.activeId);
+  }
+
+  get sidebarOpen(): boolean {
+    return this.sidebarInline ? !this.sidebarCollapsed : this.drawer === 'sidebar';
+  }
+
+  /** Which part of the layout the dashboard grid shows. */
+  get gridRegion(): 'all' | 'main' {
+    if (!this.hasSidebar) return 'all';
+    return this.sidebarInline && !this.sidebarCollapsed ? 'all' : 'main';
+  }
+
+  toggleSidebar(): void {
+    if (!this.sidebarInline) {
+      this.drawer = this.drawer === 'sidebar' ? 'none' : 'sidebar';
+      return;
+    }
+    const id = this.profiles.activeId;
+    const rest = this.prefs.collapsedSidebars.filter((x) => x !== id);
+    this.prefs.collapsedSidebars = (this.sidebarCollapsed ? rest : [...rest, id]).slice(-MAX_COLLAPSED);
+    this.savePrefs();
   }
 
   get needsPairing(): boolean {
@@ -121,6 +165,7 @@ export class AppCtx {
 
   onResize(): void {
     this.bp = breakpointFor(window.innerWidth, window.innerHeight);
+    if (this.bp === 'wide' && this.drawer === 'sidebar') this.drawer = 'none';
   }
 
   savePrefs(): void {

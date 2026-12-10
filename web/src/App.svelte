@@ -113,7 +113,7 @@
     <div class="body">
       <main class="content" aria-label="Dashboard: {app.shown.name}">
         {#if app.layout.derived && !app.editor}<p class="derived-note lmeta">Auto-arranged for this screen size.</p>{/if}
-        <Grid variant={app.layout.variant} />
+        <Grid variant={app.layout.variant} region={app.gridRegion} id="dash-grid" />
       </main>
       {#if app.editor}<EditorPanel />{/if}
       {#if app.drawer === 'settings'}<SettingsPanel />{/if}
@@ -121,6 +121,12 @@
         <aside class="drawer" aria-label="Sessions drawer">
           <div class="ep-head"><h2>Sessions</h2><button class="btn" onclick={() => (app.drawer = 'none')}>Close</button></div>
           <SessionCatalog />
+        </aside>
+      {/if}
+      {#if app.drawer === 'sidebar' && app.hasSidebar}
+        <aside class="drawer sidebar-drawer" id="sidebar-drawer" aria-label="Sidebar drawer">
+          <div class="ep-head"><h2>Sidebar</h2><button class="btn" onclick={() => (app.drawer = 'none')}>Close</button></div>
+          <Grid variant={app.layout.variant} region="side" />
         </aside>
       {/if}
       {#if app.drawer === 'pair'}<div class="modal"><PairDialog /></div>{/if}

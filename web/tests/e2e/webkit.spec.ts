@@ -1,6 +1,6 @@
 // WebKit smoke (S03): load, stream, render Drive without console errors.
 import { test, expect } from '@playwright/test';
-import { guard, sessions, startServer, waitLifecycle, waitLive, widgetBoxes, assertNoOverlap, shot } from './helpers';
+import { guard, sessions, startServer, waitLifecycle, waitLive, widgetBoxes, assertNoOverlap, shot, expectDarkScheme } from './helpers';
 
 test('WebKit renders Drive and streams', async ({ page }) => {
   const srv = await startServer({ session: sessions().dash, autoplay: true });
@@ -10,6 +10,7 @@ test('WebKit renders Drive and streams', async ({ page }) => {
   await waitLifecycle(page, /playing/);
   await expect(page.locator('[data-widget=drive-speed] .num')).not.toHaveText('—');
   assertNoOverlap(await widgetBoxes(page));
+  await expectDarkScheme(page);
   // Check console and requests before the screenshot: Playwright's WebKit
   // screenshotter injects a <style> element into the page, which the strict
   // CSP (style-src 'self') correctly refuses and logs as a console error.

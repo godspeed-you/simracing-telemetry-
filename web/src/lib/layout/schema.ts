@@ -10,6 +10,8 @@ export const MAX_PROFILES = 20;
 export const MAX_NAME = 64;
 export const MAX_PROFILE_BYTES = 64 * 1024;
 export const MAX_TOTAL_BYTES = 2 * 1024 * 1024;
+/** Widest allowed sidebar region, in grid columns. */
+export const MAX_SIDEBAR = 6;
 const MAX_ID = 64;
 const MAX_CONFIG_DEPTH = 4;
 const MAX_CONFIG_KEYS = 32;
@@ -38,6 +40,27 @@ export interface Variant {
   mode: 'fit' | 'scroll';
   rows: number;
   widgets: WidgetInstance[];
+  /**
+   * Optional collapsible sidebar: the leftmost `sidebar` columns. Widgets
+   * lie entirely inside or entirely outside it. Collapsing hides those
+   * widgets and gives their width to the rest (the graph workspace); on
+   * compact and portrait screens they open as a drawer instead. Absent in
+   * older profiles, which therefore render unchanged.
+   */
+  sidebar?: number;
+}
+
+type Rect = Pick<WidgetInstance, 'x' | 'y' | 'w' | 'h'>;
+
+/** True if `r` crosses the sidebar boundary (part inside, part outside). */
+export function straddles(r: Rect, sidebar: number | undefined): boolean {
+  return !!sidebar && r.x < sidebar && r.x + r.w > sidebar;
+}
+
+/** Widgets of the sidebar region (`side`) and of the main region. */
+export function splitSidebar(v: Variant): { side: WidgetInstance[]; main: WidgetInstance[] } {
+  const s = v.sidebar ?? 0;
+  return { side: v.widgets.filter((w) => w.x < s), main: v.widgets.filter((w) => w.x >= s) };
 }
 
 export interface Profile {
@@ -149,7 +172,13 @@ export function validateVariant(v: unknown): Variant {
       if (overlaps(widgets[i]!, widgets[j]!)) throw new LayoutError('overlap', `widgets ${widgets[i]!.id} and ${widgets[j]!.id} overlap`);
     }
   }
-  return { mode: o.mode, rows: o.rows, widgets };
+  if (o.sidebar === undefined || o.sidebar === null) return { mode: o.mode, rows: o.rows, widgets };
+  if (!isInt(o.sidebar, 1, MAX_SIDEBAR)) throw new LayoutError('invalid_variant', `sidebar must be 1–${MAX_SIDEBAR} columns`);
+  const sidebar = o.sidebar;
+  for (const w of widgets) {
+    if (straddles(w, sidebar)) throw new LayoutError('invalid_geometry', `widget ${w.id} crosses the sidebar boundary`);
+  }
+  return { mode: o.mode, rows: o.rows, widgets, sidebar };
 }
 
 /** Migrate an older schema object in place-free fashion. Unknown future versions are rejected. */
@@ -196,17 +225,18 @@ export function maxRow(ws: WidgetInstance[]): number {
   return ws.reduce((m, w) => Math.max(m, w.y + w.h), 0);
 }
 
-export function fits(ws: WidgetInstance[], cand: Pick<WidgetInstance, 'x' | 'y' | 'w' | 'h'>, rows: number, ignore?: string): boolean {
+export function fits(ws: WidgetInstance[], cand: Rect, rows: number, ignore?: string, sidebar?: number): boolean {
   if (cand.x < 0 || cand.y < 0 || cand.w < 1 || cand.h < 1) return false;
   if (cand.x + cand.w > COLUMNS || cand.y + cand.h > rows) return false;
+  if (straddles(cand, sidebar)) return false;
   return ws.every((w) => w.id === ignore || !overlaps(w, cand));
 }
 
 /** First free area (row-major) for a w×h widget; null if none within `rows`. */
-export function findFree(ws: WidgetInstance[], w: number, h: number, rows: number): { x: number; y: number } | null {
+export function findFree(ws: WidgetInstance[], w: number, h: number, rows: number, sidebar?: number): { x: number; y: number } | null {
   for (let y = 0; y + h <= rows; y++) {
     for (let x = 0; x + w <= COLUMNS; x++) {
-      if (fits(ws, { x, y, w, h }, rows)) return { x, y };
+      if (fits(ws, { x, y, w, h }, rows, undefined, sidebar)) return { x, y };
     }
   }
   return null;
@@ -224,7 +254,7 @@ export function tryPlace(v: Variant, id: string, rect: Pick<WidgetInstance, 'x' 
   if (rect.w < min.w || rect.h < min.h) return null;
   // Scrollable layouts may grow up to MAX_ROWS.
   const rows = v.mode === 'scroll' ? Math.max(v.rows, Math.min(MAX_ROWS, rect.y + rect.h)) : v.rows;
-  if (!fits(v.widgets, rect, rows, id)) return null;
+  if (!fits(v.widgets, rect, rows, id, v.sidebar)) return null;
   return { ...v, rows, widgets: v.widgets.map((w) => (w.id === id ? { ...w, ...rect } : w)) };
 }
 
@@ -236,15 +266,38 @@ export function tryPlace(v: Variant, id: string, rect: Pick<WidgetInstance, 'x' 
 export function reflow(src: Variant, target: Breakpoint, minH: (type: string) => number): Variant {
   const order = [...src.widgets].sort((a, b) => a.y - b.y || a.x - b.x);
   if (target !== 'portrait') return { ...src, widgets: order.map((w) => ({ ...w })) };
-  let y = 0;
+  // Main and sidebar regions stack separately and keep their columns, so
+  // the sidebar still opens as a drawer on a portrait screen.
+  const s = src.sidebar ?? 0;
   const widgets: WidgetInstance[] = [];
-  for (const w of order) {
-    const h = Math.max(minH(w.type), Math.min(w.h, 8));
-    if (y + h > MAX_ROWS) break;
-    widgets.push({ ...w, x: 0, w: COLUMNS, y, h });
-    y += h;
+  let rows = 1;
+  for (const [x, w, part] of [
+    [s, COLUMNS - s, order.filter((v) => v.x >= s)],
+    [0, s, order.filter((v) => v.x < s)],
+  ] as const) {
+    let y = 0;
+    for (const v of part) {
+      const h = Math.max(minH(v.type), Math.min(v.h, 8));
+      if (y + h > MAX_ROWS) break;
+      widgets.push({ ...v, x, w, y, h });
+      y += h;
+    }
+    rows = Math.max(rows, y);
   }
-  return { mode: 'scroll', rows: Math.max(1, y), widgets };
+  return s ? { mode: 'scroll', rows, widgets, sidebar: s } : { mode: 'scroll', rows, widgets };
+}
+
+/** A copy of `v` with a sidebar of `cols` columns (0 removes it), or an error. */
+export function withSidebar(v: Variant, cols: number): Variant | string {
+  if (!Number.isInteger(cols) || cols < 0 || cols > MAX_SIDEBAR) return `sidebar must be 0–${MAX_SIDEBAR} columns`;
+  if (cols === 0) {
+    const { sidebar: _drop, ...rest } = v;
+    void _drop;
+    return rest;
+  }
+  const bad = v.widgets.find((w) => straddles(w, cols));
+  if (bad) return `widget ${bad.id} crosses column ${cols}: move or resize it first`;
+  return { ...v, sidebar: cols };
 }
 
 export function variantFor(p: Profile, bp: Breakpoint, minH: (type: string) => number): { variant: Variant; derived: boolean } {

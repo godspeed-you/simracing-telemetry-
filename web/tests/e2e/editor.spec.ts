@@ -131,7 +131,10 @@ test('mouse drag move/resize with snap and invalid-drop rollback', async ({ page
   const rh = await handle('drive-trace', 'resize').boundingBox();
   await page.mouse.move(rh!.x + 10, rh!.y + 10);
   await page.mouse.down();
-  await page.mouse.move(rh!.x + 10, rh!.y + 10 - t0.h * 0.45, { steps: 8 });
+  // Distances from the cell (grid area): the widget box starts below the
+  // edit bar (CR-007). 45 % of the 9-row cell snaps to 4 rows.
+  const tc = (await page.locator('.cell').filter({ has: page.locator('[data-widget=drive-trace]') }).boundingBox())!;
+  await page.mouse.move(rh!.x + 10, rh!.y + 10 - tc.height * 0.45, { steps: 8 });
   await expect(page.locator('.ghost')).toBeVisible();
   await page.mouse.up();
   const t1 = (await widgetBoxes(page)).find((b) => b.id === 'drive-trace')!;
@@ -146,8 +149,11 @@ test('mouse drag move/resize with snap and invalid-drop rollback', async ({ page
   await page.mouse.up();
   expect((await widgetBoxes(page)).find((b) => b.id === 'drive-brake')).toEqual(b0);
   await expect(page.getByText(/returned to its original place/)).toBeVisible();
-  // Valid move into the rows freed below the shortened trace.
-  const dy = t1.y + t1.h + 6 - b0.y;
+  // Valid move into the rows freed below the shortened trace. Measured
+  // from the brake's cell top: in edit mode the widget starts below the
+  // handle bar (CR-007), the cell (grid area) does not.
+  const bc = (await page.locator('.cell').filter({ has: page.locator('[data-widget=drive-brake]') }).boundingBox())!;
+  const dy = t1.y + t1.h + 6 - bc.y;
   await page.mouse.move(mh!.x + 10, mh!.y + 10);
   await page.mouse.down();
   await page.mouse.move(mh!.x + 10, mh!.y + 10 + dy, { steps: 8 });

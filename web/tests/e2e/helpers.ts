@@ -183,3 +183,22 @@ export async function openControls(page: Page): Promise<void> {
   if (await show.isVisible()) await show.click();
   await expect(page.getByRole('button', { name: 'Hide playback controls' })).toBeVisible();
 }
+
+/**
+ * The page uses the dark color scheme for UA-styled parts (form controls,
+ * scrollbars). It is set by `<meta name="color-scheme">` only (CR-009: no CSS
+ * `color-scheme`, so the minifier emits no polyfill properties), so the
+ * computed property reads `normal`; check the resolved system color instead.
+ */
+export async function expectDarkScheme(page: Page): Promise<void> {
+  const rgb = await page.evaluate(() => {
+    const d = document.createElement('div');
+    d.style.color = 'CanvasText'; // CSSOM, allowed under the style-src CSP
+    document.body.append(d);
+    const c = getComputedStyle(d).color;
+    d.remove();
+    return c.match(/\d+(\.\d+)?/g)!.slice(0, 3).map(Number);
+  });
+  // Dark scheme: CanvasText is light. Light scheme: it is black.
+  expect(Math.min(...rgb)).toBeGreaterThan(200);
+}

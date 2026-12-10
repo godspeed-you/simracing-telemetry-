@@ -1,6 +1,6 @@
 <script lang="ts">
   import { useApp } from '../app.svelte';
-  import { BREAKPOINTS, MAX_NAME, MAX_ROWS } from '../layout/schema';
+  import { BREAKPOINTS, MAX_NAME, MAX_ROWS, MAX_SIDEBAR } from '../layout/schema';
   import { REGISTRY } from '../widgets/registry';
   import WidgetSettings from './WidgetSettings.svelte';
 
@@ -67,6 +67,19 @@
     </select>
     <label for="ed-rows">Rows</label>
     <input id="ed-rows" type="number" min="1" max={MAX_ROWS} value={ed.variant.rows} onchange={(e) => ed.setRows(Number((e.currentTarget as HTMLInputElement).value))} />
+  </div>
+
+  <div class="field row">
+    <label for="ed-sidebar">Sidebar</label>
+    <select id="ed-sidebar" value={String(ed.variant.sidebar ?? 0)} onchange={(e) => {
+        const el = e.currentTarget as HTMLSelectElement;
+        // A refused change (it would cut a widget) snaps back to the current value.
+        if (!ed.setSidebar(Number(el.value))) el.value = String(ed.variant.sidebar ?? 0);
+      }}>
+      <option value="0">none</option>
+      {#each Array.from({ length: MAX_SIDEBAR }, (_, i) => i + 1) as n (n)}<option value={String(n)}>left {n} {n === 1 ? 'column' : 'columns'}</option>{/each}
+    </select>
+    <span class="lmeta">Widgets in the sidebar columns can be collapsed to widen the rest.</span>
   </div>
 
   <section aria-label="Add widget">

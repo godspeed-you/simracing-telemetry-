@@ -8,7 +8,9 @@ import {
   MAX_WIDGETS,
   findFree,
   newId,
+  straddles,
   tryPlace,
+  withSidebar,
   type Breakpoint,
   type Config,
   type Profile,
@@ -112,7 +114,7 @@ export class Editor {
     let pos: { x: number; y: number } | null = null;
     let size = def.size;
     for (const s of tries) {
-      pos = findFree(v.widgets, Math.min(s.w, COLUMNS), s.h, v.rows);
+      pos = findFree(v.widgets, Math.min(s.w, COLUMNS), s.h, v.rows, v.sidebar);
       if (pos) {
         size = s;
         break;
@@ -121,8 +123,11 @@ export class Editor {
     if (!pos && v.mode === 'scroll') {
       const y = v.widgets.reduce((m, w) => Math.max(m, w.y + w.h), 0);
       if (y + def.size.h <= MAX_ROWS) {
-        pos = { x: 0, y };
-        size = def.size;
+        // New rows go to the main region, never across the sidebar edge.
+        const x = v.sidebar ?? 0;
+        pos = { x, y };
+        size = { w: Math.max(def.min.w, Math.min(def.size.w, COLUMNS - x)), h: def.size.h };
+        if (x + size.w > COLUMNS) pos = null;
         v.rows = Math.max(v.rows, y + def.size.h);
       }
     }
@@ -164,7 +169,11 @@ export class Editor {
   move(id: string, dx: number, dy: number): boolean {
     const w = this.variant.widgets.find((x) => x.id === id);
     if (!w) return false;
-    return this.place(id, { x: w.x + dx, y: w.y + dy, w: w.w, h: w.h });
+    let x = w.x + dx;
+    // Keyboard moves jump across the sidebar edge instead of stopping on it.
+    const sb = this.variant.sidebar;
+    if (sb && straddles({ x, y: w.y, w: w.w, h: w.h }, sb)) x = dx > 0 ? sb : sb - w.w;
+    return this.place(id, { x, y: w.y + dy, w: w.w, h: w.h });
   }
 
   resize(id: string, dw: number, dh: number): boolean {
@@ -193,6 +202,13 @@ export class Editor {
     if (!Number.isInteger(rows) || rows < need || rows > MAX_ROWS) return this.reject(`rows must be between ${need} and ${MAX_ROWS}`);
     v.rows = rows;
     return this.apply(v);
+  }
+
+  /** Set the sidebar width in columns (0 = no sidebar). */
+  setSidebar(cols: number): boolean {
+    const next = withSidebar(clone(this.variant), cols);
+    if (typeof next === 'string') return this.reject(next);
+    return this.apply(next, cols ? `sidebar: ${cols} columns` : 'sidebar removed');
   }
 
   setMode(mode: 'fit' | 'scroll'): void {

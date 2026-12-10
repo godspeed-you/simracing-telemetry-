@@ -60,6 +60,7 @@
         </optgroup>
       {/if}
     </select>
+    {#if app.hasSidebar}<button class="btn icon" data-testid="sidebar-toggle" onclick={() => app.toggleSidebar()} aria-expanded={app.sidebarOpen} aria-controls={app.sidebarInline ? 'dash-grid' : undefined} aria-label={app.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} title={app.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}>◧<span class="collapse-sm"> Sidebar</span></button>{/if}
     <button class="btn icon" onclick={() => (app.drawer = app.drawer === 'sessions' ? 'none' : 'sessions')} aria-pressed={app.drawer === 'sessions'} aria-label="Sessions" title="Sessions">☰<span class="collapse-sm"> Sessions</span></button>
     <button class="btn icon" onclick={() => (app.editor ? app.cancelEditor() : app.startEditing())} aria-pressed={!!app.editor} aria-label={app.editor ? 'Close editor' : 'Edit layout'} title="Edit layout">✎<span class="collapse-sm"> Edit</span></button>
     {#if canFs}<button class="btn icon" onclick={toggleFs} aria-label={isFs ? 'Exit fullscreen' : 'Fullscreen'} title="Fullscreen">{isFs ? '⤡' : '⤢'}</button>{/if}

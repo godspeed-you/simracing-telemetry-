@@ -1,12 +1,23 @@
 <script lang="ts">
   import { useApp } from '../app.svelte';
-  import { COLUMNS, MAX_ROWS, fits, type Variant, type WidgetInstance } from '../layout/schema';
+  import { COLUMNS, MAX_ROWS, fits, maxRow, splitSidebar, type Variant, type WidgetInstance } from '../layout/schema';
   import { defOf, REGISTRY } from '../widgets/registry';
   import WidgetHost from './WidgetHost.svelte';
 
-  let { variant }: { variant: Variant } = $props();
+  /**
+   * `all`: the whole 12-column layout (sidebar expanded, or editing);
+   * `main`: everything right of the sidebar, stretched to the full width
+   * (sidebar collapsed or in a drawer); `side`: only the sidebar widgets.
+   */
+  let { variant, region = 'all', id }: { variant: Variant; region?: 'all' | 'main' | 'side'; id?: string } = $props();
   const app = useApp();
-  const editor = $derived(app.editor);
+  const editor = $derived(region === 'all' ? app.editor : null);
+  const sb = $derived(variant.sidebar ?? 0);
+  const part = $derived.by(() => {
+    if (region === 'all' || !sb) return { cols: COLUMNS, offset: 0, widgets: variant.widgets };
+    const { side, main } = splitSidebar(variant);
+    return region === 'side' ? { cols: sb, offset: 0, widgets: side } : { cols: COLUMNS - sb, offset: sb, widgets: main };
+  });
 
   // Rows are layout units, not text lines: widgets span several rows.
   const MIN_FIT_ROW = 8;
@@ -27,8 +38,9 @@
   // Fit layouts fill the available height; if rows would get unreadably
   // small they fall back to an explicitly scrollable grid.
   const geom = $derived.by(() => {
-    const rows = variant.rows;
-    const colW = (size.w - GAP * (COLUMNS - 1)) / COLUMNS;
+    // The sidebar drawer shows only as many rows as its widgets need.
+    const rows = region === 'side' ? Math.max(1, maxRow(part.widgets)) : variant.rows;
+    const colW = (size.w - GAP * (part.cols - 1)) / part.cols;
     const fitRow = (size.h - GAP * (rows - 1)) / rows;
     if (variant.mode === 'fit' && fitRow >= MIN_FIT_ROW) return { rows, rowH: fitRow, colW, scroll: false };
     const rowH = variant.mode === 'fit' ? MIN_FIT_ROW : size.w < 1200 ? 22 : 28;
@@ -62,7 +74,7 @@
     const min = def?.min ?? { w: 1, h: 1 };
     const max = def?.max ?? { w: COLUMNS, h: MAX_ROWS };
     const rows = variant.mode === 'scroll' ? MAX_ROWS : variant.rows;
-    const ok = rect.w >= min.w && rect.h >= min.h && rect.w <= max.w && rect.h <= max.h && fits(variant.widgets, rect, rows, o.id);
+    const ok = rect.w >= min.w && rect.h >= min.h && rect.w <= max.w && rect.h <= max.h && fits(variant.widgets, rect, rows, o.id, variant.sidebar);
     drag = { ...drag, rect, ok };
   }
 
@@ -92,17 +104,17 @@
   }
 </script>
 
-<div class="grid-scroll" class:scroll={geom.scroll} class:editing={!!editor} bind:this={box}>
+<div class="grid-scroll" class:scroll={geom.scroll} class:editing={!!editor} bind:this={box} {id} data-region={region}>
   <div
     class="grid"
-    style:grid-template-columns="repeat({COLUMNS}, minmax(0, 1fr))"
+    style:grid-template-columns="repeat({part.cols}, minmax(0, 1fr))"
     style:grid-template-rows="repeat({geom.rows}, {geom.rowH}px)"
     style:--gap="{GAP}px"
     style:--row-h="{geom.rowH}px"
     style:--col-w="{geom.colW}px"
   >
-    {#each variant.widgets as w (w.id)}
-      <div class="cell" class:selected={editor?.selected === w.id} style:grid-column="{w.x + 1} / span {w.w}" style:grid-row="{w.y + 1} / span {w.h}">
+    {#each part.widgets as w (w.id)}
+      <div class="cell" class:selected={editor?.selected === w.id} class:sidebar-cell={w.x < sb} style:grid-column="{w.x - part.offset + 1} / span {w.w}" style:grid-row="{w.y + 1} / span {w.h}">
         <WidgetHost inst={w} />
         {#if editor}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -114,9 +126,11 @@
             onkeydown={(e) => onKey(e, w)}
             onclick={() => editor && (editor.selected = w.id)}
           >
-            <button class="handle move" aria-label="Drag to move" onpointerdown={(e) => startDrag(e, w, 'move')} onpointermove={moveDrag} onpointerup={endDrag} onpointercancel={() => (drag = null)}>⠿</button>
-            <span class="edit-title">{REGISTRY.get(w.type)?.title ?? w.type} <small>{w.w}×{w.h}</small></span>
-            <button class="handle resize" aria-label="Drag to resize" onpointerdown={(e) => startDrag(e, w, 'resize')} onpointermove={moveDrag} onpointerup={endDrag} onpointercancel={() => (drag = null)}>◢</button>
+            <div class="edit-bar">
+              <button class="handle move" aria-label="Drag to move" onpointerdown={(e) => startDrag(e, w, 'move')} onpointermove={moveDrag} onpointerup={endDrag} onpointercancel={() => (drag = null)}>⠿</button>
+              <span class="edit-title">{REGISTRY.get(w.type)?.title ?? w.type} <small>{w.w}×{w.h}</small></span>
+              <button class="handle resize" aria-label="Drag to resize" onpointerdown={(e) => startDrag(e, w, 'resize')} onpointermove={moveDrag} onpointerup={endDrag} onpointercancel={() => (drag = null)}>◢</button>
+            </div>
           </div>
         {/if}
       </div>

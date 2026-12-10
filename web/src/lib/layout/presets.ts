@@ -78,10 +78,14 @@ function engineerCompact(): Variant {
 }
 
 // ------------------------------------------------------------- Analysis
+// The session catalog and data quality form a collapsible 3-column sidebar
+// (CR-006): collapsing it gives the plots the full width; on compact and
+// portrait screens it opens as a drawer from the top bar.
 function analysisWide(): Variant {
   return {
     mode: 'fit',
     rows: 32,
+    sidebar: 3,
     widgets: [
       w('ana-catalog', 'session.catalog', 0, 0, 3, 20),
       w('ana-quality', 'data.quality', 0, 20, 3, 12),
@@ -96,18 +100,21 @@ function analysisWide(): Variant {
 }
 
 function analysisCompact(): Variant {
-  // Tablet widths: the session list lives in the Sessions drawer instead.
+  // Tablet widths: the plots use the full width; the sidebar (catalog and
+  // data quality) is a drawer, opened with the top bar's Sidebar button.
   return {
     mode: 'scroll',
-    rows: 43,
+    rows: 36,
+    sidebar: 3,
     widgets: [
-      w('ana-timeline', 'session.timeline', 0, 0, 12, 4),
-      w('ana-speed', 'plot.timeseries', 0, 4, 12, 6, { title: 'Speed', channels: ['motec.SPEED'], window_s: 60 }),
-      w('ana-pedals', 'plot.timeseries', 0, 10, 12, 6, { ...pedals, window_s: 60 }),
-      w('ana-steer', 'plot.timeseries', 0, 16, 12, 6, { title: 'Steering', channels: ['motec.STEERANGLE'], window_s: 60 }),
-      w('ana-g', 'plot.timeseries', 0, 22, 12, 6, { title: 'Acceleration', channels: ['motec.G_LON', 'motec.G_LAT'], window_s: 60 }),
-      w('ana-extra', 'plot.timeseries', 0, 28, 12, 6, { title: 'Engine', channels: ['motec.RPMS'], window_s: 60 }),
-      w('ana-quality', 'data.quality', 0, 34, 12, 9),
+      w('ana-catalog', 'session.catalog', 0, 0, 3, 22),
+      w('ana-quality', 'data.quality', 0, 22, 3, 14),
+      w('ana-timeline', 'session.timeline', 3, 0, 9, 4),
+      w('ana-speed', 'plot.timeseries', 3, 4, 9, 6, { title: 'Speed', channels: ['motec.SPEED'], window_s: 60 }),
+      w('ana-pedals', 'plot.timeseries', 3, 10, 9, 6, { ...pedals, window_s: 60 }),
+      w('ana-steer', 'plot.timeseries', 3, 16, 9, 6, { title: 'Steering', channels: ['motec.STEERANGLE'], window_s: 60 }),
+      w('ana-g', 'plot.timeseries', 3, 22, 9, 6, { title: 'Acceleration', channels: ['motec.G_LON', 'motec.G_LAT'], window_s: 60 }),
+      w('ana-extra', 'plot.timeseries', 3, 28, 9, 6, { title: 'Engine', channels: ['motec.RPMS'], window_s: 60 }),
     ],
   };
 }
