@@ -10,7 +10,10 @@ test('WebKit renders Drive and streams', async ({ page }) => {
   await waitLifecycle(page, /playing/);
   await expect(page.locator('[data-widget=drive-speed] .num')).not.toHaveText('—');
   assertNoOverlap(await widgetBoxes(page));
-  await shot(page, 'drive');
+  // Check console and requests before the screenshot: Playwright's WebKit
+  // screenshotter injects a <style> element into the page, which the strict
+  // CSP (style-src 'self') correctly refuses and logs as a console error.
   check();
+  await shot(page, 'drive');
   await srv.stop();
 });
