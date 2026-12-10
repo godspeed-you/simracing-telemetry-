@@ -69,7 +69,7 @@ async function startServer(o) {
 async function main() {
   const o = args();
   const srv = await startServer(o);
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ['--enable-precise-memory-info'] });
   let result;
   try {
     const ctx = await browser.newContext({ viewport: { width: o.width, height: o.height }, deviceScaleFactor: o.dpr });

@@ -88,11 +88,19 @@ export async function startServer(o: ServerOpts = {}): Promise<Server> {
 }
 
 /** Fail the test on console errors/CSP violations and off-origin requests. */
+// Playwright's WebKit screenshotter injects a <style> element into the page
+// (animation sync, caret hiding). The dashboard's CSP (style-src 'self')
+// refuses it and WebKit logs that as a console error. It comes from the test
+// harness, not the app, so it is ignored only while a shot() is in flight.
+const SHOT_CSP = /^Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' does not appear in the style-src directive/;
+const shooting = new WeakMap<Page, number>();
+
 export function guard(page: Page, origin: string, allow: RegExp[] = []): () => void {
   const problems: string[] = [];
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
     const t = m.text();
+    if ((shooting.get(page) ?? 0) > 0 && SHOT_CSP.test(t)) return;
     if (!allow.some((a) => a.test(t))) problems.push(`console: ${t}`);
   });
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
@@ -118,7 +126,13 @@ export async function shot(page: Page, name: string): Promise<void> {
   const vp = page.viewportSize();
   const dpr = await page.evaluate(() => devicePixelRatio);
   const browser = page.context().browser()?.browserType().name() ?? 'browser';
-  await page.screenshot({ path: join(SHOT_DIR, `${name}_${vp?.width}x${vp?.height}_dpr${dpr}_${browser}_synthetic.png`) });
+  shooting.set(page, (shooting.get(page) ?? 0) + 1);
+  try {
+    await page.screenshot({ path: join(SHOT_DIR, `${name}_${vp?.width}x${vp?.height}_dpr${dpr}_${browser}_synthetic.png`) });
+  } finally {
+    // Console events can arrive just after the screenshot resolves.
+    setTimeout(() => shooting.set(page, (shooting.get(page) ?? 1) - 1), 1000);
+  }
 }
 
 export interface Box {

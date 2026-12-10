@@ -96,10 +96,12 @@ test('keyboard: move, resize, collision rejection, delete; cancel discards', asy
   const speed = page.locator('.cell').filter({ has: page.locator('[data-widget=drive-speed]') }).locator('.edit-overlay');
   await speed.focus();
   const r0 = (await widgetBoxes(page)).find((b) => b.id === 'drive-speed')!;
-  // Moving right collides with Gear: rejected, original retained.
+  const place0 = await speed.getAttribute('aria-label');
+  expect(place0).toMatch(/at column 1, row 1, /);
+  // Moving right collides with Gear: rejected, grid placement retained.
   await page.keyboard.press('ArrowRight');
   await expect(page.getByText(/cannot place there/)).toBeVisible();
-  expect((await widgetBoxes(page)).find((b) => b.id === 'drive-speed')).toEqual(r0);
+  expect(await speed.getAttribute('aria-label')).toBe(place0);
   // Shrink then move.
   await page.keyboard.press('Shift+ArrowLeft');
   await page.keyboard.press('Shift+ArrowUp');
@@ -113,7 +115,10 @@ test('keyboard: move, resize, collision rejection, delete; cancel discards', asy
   page.once('dialog', (d) => d.accept());
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('complementary', { name: 'Layout editor' })).toHaveCount(0);
-  expect((await widgetBoxes(page)).find((b) => b.id === 'drive-speed')).toEqual(initial);
+  // The grid re-measures its container after the panel closes (ResizeObserver;
+  // WebKit delivers it a few frames later than Chromium), so poll for the
+  // settled layout.
+  await expect.poll(async () => (await widgetBoxes(page)).find((b) => b.id === 'drive-speed')).toEqual(initial);
   await expect(page.locator('#profile-select')).toHaveValue('preset-drive');
 });
 

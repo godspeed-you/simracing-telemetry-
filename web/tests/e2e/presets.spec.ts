@@ -134,8 +134,8 @@ test('resize between breakpoints keeps the layout valid', async ({ browser }) =>
   // Canvas backing store follows DPR (clipped to 2) and CSS size.
   const c = await page.evaluate(() => {
     const cv = document.querySelector<HTMLCanvasElement>('[data-widget=drive-trace] canvas')!;
-    return { w: cv.width, cw: cv.getBoundingClientRect().width };
+    return { w: cv.width, cw: cv.getBoundingClientRect().width, dpr: Math.min(2, devicePixelRatio) };
   });
-  expect(Math.abs(c.w - Math.round(c.cw))).toBeLessThanOrEqual(1);
+  expect(Math.abs(c.w - Math.round(c.cw * c.dpr))).toBeLessThanOrEqual(1);
   await ctx.close();
 });
