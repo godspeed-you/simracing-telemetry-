@@ -238,6 +238,174 @@ pub fn generate(p: SynthProfile) -> (Vec<u8>, Vec<u8>) {
     (ld, ldx)
 }
 
+/// Deterministic SYNTHETIC fixture shaped like the owner's MoTeC exports
+/// for dashboard tests (SPEC-002 public CI). Channel names, units and
+/// nominal rates follow the public channel table in
+/// `docs/data/MOTEC-INVENTORY.md`; every value is generated here and the
+/// file is marked synthetic (device type), so it can never be mistaken for a
+/// recording. Includes a valid-zero brake phase, a 0.5 s run of invalid
+/// (NaN) `G_LAT` samples and mixed 20/60/100/200 Hz rates.
+pub fn generate_dashboard(duration_s: u32, lap_s: u32) -> (Vec<u8>, Vec<u8>) {
+    let d = u64::from(duration_s.max(2));
+    let lap = u64::from(lap_s.max(2));
+    let mut rng = XorShift::new(11);
+    let f32s = |v: Vec<f64>| RawValues::F32(v.into_iter().map(|x| x as f32).collect());
+    let mut ch = Vec::new();
+    // Phase in [0,1) of a lap at time t (seconds * hz index).
+    let phase = |i: u64, hz: u64| ((i % (lap * hz)) as f64) / (lap * hz) as f64;
+    let speed_at = |p: f64| 45.0 + 25.0 * wave((p * 4000.0) as u64, 1000);
+    let n60 = d * 60;
+    ch.push(WriterChannel::from_raw(
+        "SPEED",
+        "m/s",
+        60,
+        &f32s(series(n60, |i| speed_at(phase(i, 60)) + rng.noise() * 0.05)),
+    ));
+    let thr: Vec<f64> = (0..n60)
+        .map(|i| {
+            let w = wave((phase(i, 60) * 4000.0) as u64 + 250, 1000);
+            if w > 0.0 { (w * 100.0).min(100.0) } else { 0.0 }
+        })
+        .collect();
+    let brk: Vec<f64> = (0..n60)
+        .map(|i| {
+            let w = wave((phase(i, 60) * 4000.0) as u64 + 250, 1000);
+            // Exact 0.0 outside braking: a valid zero, not missing data.
+            if w < -0.6 {
+                ((-w - 0.6) * 250.0).min(100.0)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    ch.push(WriterChannel::from_raw("THROTTLE", "%", 60, &f32s(thr)));
+    ch.push(WriterChannel::from_raw("BRAKE", "%", 60, &f32s(brk)));
+    ch.push(WriterChannel::from_raw(
+        "CLUTCH",
+        "%",
+        60,
+        &f32s(series(n60, |_| 0.0)),
+    ));
+    ch.push(WriterChannel::from_raw(
+        "STEERANGLE",
+        "deg",
+        60,
+        &f32s(series(n60, |i| 120.0 * wave(i, 60 * 7))),
+    ));
+    ch.push(WriterChannel::from_raw(
+        "RPMS",
+        "1/min",
+        60,
+        &f32s(series(n60, |i| 5200.0 + 2200.0 * wave(i, 60 * 3))),
+    ));
+    let n20 = d * 20;
+    ch.push(WriterChannel::from_raw(
+        "GEAR",
+        "no",
+        20,
+        &f32s(series(n20, |i| {
+            let v = speed_at(phase(i, 20));
+            (1.0 + ((v - 20.0) / 10.0).floor()).clamp(1.0, 6.0)
+        })),
+    ));
+    let glat: Vec<f64> = (0..n20)
+        .map(|i| {
+            // 0.5 s of invalid samples at 10 s (decoded as Invalid).
+            if (200..210).contains(&i) {
+                f64::NAN
+            } else {
+                14.0 * wave(i, 20 * 7)
+            }
+        })
+        .collect();
+    ch.push(WriterChannel::from_raw("G_LAT", "m/s2", 20, &f32s(glat)));
+    ch.push(WriterChannel::from_raw(
+        "G_LON",
+        "m/s2",
+        20,
+        &f32s(series(n20, |i| {
+            9.0 * wave((phase(i, 20) * 4000.0) as u64 + 500, 1000)
+        })),
+    ));
+    for name in ["ABS", "TC"] {
+        ch.push(WriterChannel::from_raw(
+            name,
+            "..",
+            20,
+            &f32s(series(n20, |_| 3.0)),
+        ));
+    }
+    ch.push(WriterChannel::from_raw(
+        "FUEL",
+        "L",
+        20,
+        &f32s(series(n20, |i| 60.0 - i as f64 * 0.0005)),
+    ));
+    let wheels = ["LF", "RF", "LR", "RR"];
+    for (k, w) in wheels.iter().enumerate() {
+        ch.push(WriterChannel::from_raw(
+            &format!("TYRE_PRESS_{w}"),
+            "psi",
+            20,
+            &f32s(series(n20, |i| {
+                26.5 + 0.3 * wave(i + k as u64 * 9, 20 * 30)
+            })),
+        ));
+    }
+    for side in ["L", "C", "R"] {
+        for (k, w) in wheels.iter().enumerate() {
+            ch.push(WriterChannel::from_raw(
+                &format!("{side}_SURF_TEMP_{w}"),
+                "C",
+                100,
+                &f32s(series(d * 100, |i| {
+                    82.0 + 6.0 * wave(i + k as u64 * 31, 100 * 20)
+                        + if side == "C" { 2.0 } else { 0.0 }
+                })),
+            ));
+        }
+    }
+    for (k, w) in wheels.iter().enumerate() {
+        ch.push(WriterChannel::from_raw(
+            &format!("SUS_TRAVEL_{w}"),
+            "mm",
+            200,
+            &f32s(series(d * 200, |i| {
+                40.0 + 12.0 * wave(i + k as u64 * 17, 90)
+            })),
+        ));
+    }
+    for (k, w) in wheels.iter().enumerate() {
+        ch.push(WriterChannel::from_raw(
+            &format!("WHEEL_SPEED_{w}"),
+            "m/s",
+            200,
+            &f32s(series(d * 200, |i| {
+                speed_at(phase(i, 200)) + 0.2 * wave(i + k as u64 * 5, 50)
+            })),
+        ));
+    }
+    ch.push(WriterChannel::from_raw(
+        "LAP_BEACON",
+        "..",
+        100,
+        &f32s(series(d * 100, |i| {
+            if i % (lap * 100) == 0 { 1.0 } else { 0.0 }
+        })),
+    ));
+    let ld = write_ld(
+        &WriterHeader::synthetic("Synthetic Car", "Synthetic Venue"),
+        &ch,
+    );
+    let markers: Vec<i64> = (1..)
+        .map(|k| k * lap as i64 * 1_000_000)
+        .take_while(|t| *t < d as i64 * 1_000_000)
+        .collect();
+    let laps = markers.len().to_string();
+    let ldx = write_ldx(&markers, &[("Total Laps", &laps)]);
+    (ld, ldx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +422,6 @@ mod tests {
     #[test]
     fn generation_is_deterministic() {
         assert_eq!(generate(SynthProfile::SMALL), generate(SynthProfile::SMALL));
+        assert_eq!(generate_dashboard(30, 10), generate_dashboard(30, 10));
     }
 }

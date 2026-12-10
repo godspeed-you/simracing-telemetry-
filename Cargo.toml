@@ -7,6 +7,7 @@ members = [
     "crates/telemetry-storage",
     "crates/telemetry-replay",
     "crates/telemetry-acevo",
+    "crates/telemetry-server",
     "crates/telemetry-cli",
 ]
 exclude = ["tools/ld-crosscheck"]
@@ -26,6 +27,7 @@ telemetry-inventory = { path = "crates/telemetry-inventory" }
 telemetry-storage = { path = "crates/telemetry-storage" }
 telemetry-replay = { path = "crates/telemetry-replay" }
 telemetry-acevo = { path = "crates/telemetry-acevo" }
+telemetry-server = { path = "crates/telemetry-server" }
 
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"

@@ -1,0 +1,219 @@
+//! SPEC-002 telemetry server: HTTP + WebSocket on one port, a shared replay
+//! hub with bounded per-client fan-out, local/LAN security and the embedded
+//! dashboard. Design: ADR-0004; wire format: `docs/PROTOCOL-002.md`.
+//!
+//! The server only reads the store (read-only handles, no write lock), plays
+//! at most one replay, and never claims a live simulator source.
+
+pub mod assets;
+pub mod auth;
+pub mod catalog;
+pub mod config;
+pub mod diag;
+mod http;
+pub mod hub;
+mod net;
+pub mod protocol;
+mod ws;
+
+pub use config::{ConfigError, HostPolicy, ServeConfig, TlsFiles};
+
+use auth::{Auth, PairingCodes};
+use catalog::Catalog;
+use hub::{Hub, HubLimits};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use telemetry_storage::StoreError;
+use tokio::net::TcpListener;
+
+/// Startup failures (the CLI maps these to exit code 2).
+#[derive(Debug)]
+pub enum ServeError {
+    Config(ConfigError),
+    NoStore,
+    Store(String),
+    Tls(String),
+    Bind(std::io::Error),
+    Startup(String),
+}
+
+impl std::fmt::Display for ServeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ServeError::Config(e) => write!(f, "{e}"),
+            ServeError::NoStore => f.write_str(
+                "no telemetry store found; import a recording first (`simtel import FILE.ld`) or pass --store",
+            ),
+            ServeError::Store(e) => write!(f, "cannot open store: {e}"),
+            ServeError::Tls(e) => write!(f, "TLS: {e}"),
+            ServeError::Bind(e) => write!(f, "cannot bind: {e}"),
+            ServeError::Startup(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ServeError {}
+
+/// What happened at shutdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShutdownReport {
+    /// The replay engine and pump stopped within the bound.
+    pub replay_stopped: bool,
+    /// WebSocket clients still registered after the drain deadline.
+    pub clients_left: usize,
+}
+
+/// A bound, ready-to-run server.
+pub struct Server {
+    listener: TcpListener,
+    app: Arc<http::App>,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+    codes: PairingCodes,
+    warnings: Vec<String>,
+    max_connections: usize,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("addr", &self.local_addr())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Server {
+    /// Validate, open the store read-only, bind the port and apply
+    /// `--session/--autoplay`. Must run inside a Tokio runtime.
+    pub async fn bind(cfg: ServeConfig) -> Result<Server, ServeError> {
+        config::validate(&cfg).map_err(ServeError::Config)?;
+        let catalog = match Catalog::open(&cfg.store) {
+            Ok(c) => Arc::new(c),
+            Err(StoreError::NoStore(_)) => return Err(ServeError::NoStore),
+            Err(e) => return Err(ServeError::Store(e.to_string())),
+        };
+        let tls = match &cfg.tls {
+            Some(t) => Some(net::tls_acceptor(&t.cert, &t.key).map_err(ServeError::Tls)?),
+            None => None,
+        };
+        let (auth, codes) = Auth::new(cfg.lan, cfg.browser_control)
+            .map_err(|_| ServeError::Startup("OS random source unavailable".into()))?;
+        let auth = Arc::new(auth);
+        let hub = Hub::new(
+            catalog.clone(),
+            auth.clone(),
+            HubLimits {
+                max_clients: cfg.max_clients,
+                max_channels: cfg.max_channels,
+                max_session_samples: cfg.max_session_samples,
+            },
+        );
+        hub.set_initial_speed(cfg.initial_speed);
+        let listener = TcpListener::bind(cfg.bind)
+            .await
+            .map_err(ServeError::Bind)?;
+        let port = listener.local_addr().map_err(ServeError::Bind)?.port();
+        let policy = HostPolicy::new(&cfg, port);
+        let mut warnings = Vec::new();
+        if cfg.lan && cfg.tls.is_none() {
+            warnings.push(
+                "LAN mode over plain HTTP: pairing codes, session cookies and telemetry are NOT encrypted. \
+                 Use only on a trusted home network, or configure --tls-cert/--tls-key."
+                    .into(),
+            );
+        }
+        if cfg.bind.ip().is_unspecified() {
+            warnings.push(
+                "listening on ALL interfaces (--allow-wildcard-bind); only the --allowed-host names are accepted"
+                    .into(),
+            );
+        }
+        if let Some(id) = &cfg.initial_session {
+            hub.startup_select(id, cfg.autoplay)
+                .await
+                .map_err(ServeError::Startup)?;
+        }
+        let app = Arc::new(http::App {
+            hub,
+            auth,
+            catalog,
+            policy,
+            tls: cfg.tls.is_some(),
+            lan: cfg.lan,
+            max_clients: cfg.max_clients,
+        });
+        Ok(Server {
+            listener,
+            app,
+            tls,
+            codes,
+            warnings,
+            max_connections: cfg.max_connections,
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.listener
+            .local_addr()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 0)))
+    }
+
+    pub fn urls(&self) -> Vec<String> {
+        self.app.policy.urls()
+    }
+
+    /// Codes to show once on the server's own terminal.
+    pub fn pairing_codes(&self) -> &PairingCodes {
+        &self.codes
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    pub fn hub(&self) -> Arc<Hub> {
+        self.app.hub.clone()
+    }
+
+    /// Whether the binary embeds the dashboard build.
+    pub fn has_dashboard() -> bool {
+        assets::HAS_WEB
+    }
+
+    /// Serve until `shutdown` resolves; then stop the replay (out of band),
+    /// close WebSockets and drain connections, each with a bounded wait.
+    pub async fn run(self, shutdown: impl Future<Output = ()>) -> ShutdownReport {
+        let hub = self.app.hub.clone();
+        let ticker_hub = hub.clone();
+        let ticker = tokio::spawn(async move {
+            let mut iv = tokio::time::interval(Duration::from_nanos(1_000_000_000 / 60));
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut n: u64 = 0;
+            loop {
+                iv.tick().await;
+                n = n.wrapping_add(1);
+                ticker_hub.tick(n);
+            }
+        });
+        let router = http::router(self.app.clone());
+        net::serve(
+            self.listener,
+            router,
+            self.tls,
+            self.max_connections,
+            shutdown,
+        )
+        .await;
+        let replay_stopped = hub.shutdown().await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while hub.client_count() > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        ticker.abort();
+        ShutdownReport {
+            replay_stopped,
+            clients_left: hub.client_count(),
+        }
+    }
+}

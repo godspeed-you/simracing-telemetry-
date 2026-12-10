@@ -1236,6 +1236,16 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Changes whenever another connection (e.g. a concurrent `simtel import`)
+    /// commits to the catalog (`PRAGMA data_version`). Long-running readers
+    /// such as the SPEC-002 server use it to refresh cached listings without
+    /// polling the whole catalog.
+    pub fn catalog_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
     /// SQLite integrity check result (`ok` when healthy).
     pub fn integrity_check(&self) -> Result<String> {
         Ok(self

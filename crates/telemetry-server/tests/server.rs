@@ -1,0 +1,1006 @@
+//! SPEC-002 server integration tests (S01, S02, S04, S05, S06 CI part, S09).
+//! Synthetic fixtures only; every test runs under a watchdog.
+
+mod common;
+
+use common::*;
+use futures_util::SinkExt;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+use telemetry_server::protocol::V_VALID;
+use tokio_tungstenite::tungstenite::Message;
+
+// ------------------------------------------------------------ S05 security
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_and_origin_are_enforced() {
+    watchdog(60, async {
+        let fx = fixture(20);
+        let r = start(local_cfg(&fx.store)).await;
+        // Correct host works.
+        assert_eq!(get(&r, "/api/v1/health", None).await.status, 200);
+        // DNS rebinding: foreign or missing Host.
+        for host in ["evil.example", "evil.example:1", "127.0.0.1", "localhost:1"] {
+            let resp = http(r.addr, "GET", "/api/v1/sessions", &[("Host", host)], None).await;
+            assert_eq!(resp.status, 403, "{host}");
+            assert_eq!(resp.json()["error"]["code"], "forbidden_host");
+        }
+        let resp = http(r.addr, "GET", "/api/v1/health", &[], None).await;
+        assert!(resp.status == 400 || resp.status == 403, "{}", resp.status);
+        // Foreign Origin on GET.
+        let resp = http(
+            r.addr,
+            "GET",
+            "/api/v1/sessions",
+            &[("Host", &r.host), ("Origin", "http://evil.example")],
+            None,
+        )
+        .await;
+        assert_eq!(resp.status, 403);
+        // POST without Origin, with null and foreign Origin.
+        for origin in [
+            None,
+            Some("null"),
+            Some("http://evil.example"),
+            Some("https://127.0.0.1"),
+        ] {
+            let mut h = vec![
+                ("Host", r.host.as_str()),
+                ("Content-Type", "application/json"),
+            ];
+            if let Some(o) = origin {
+                h.push(("Origin", o));
+            }
+            let resp = http(
+                r.addr,
+                "POST",
+                "/api/v1/auth/pair",
+                &h,
+                Some("{\"code\":\"x\"}"),
+            )
+            .await;
+            assert_eq!(resp.status, 403, "{origin:?}");
+        }
+        // WebSocket without or with foreign Origin.
+        assert!(ws_connect(&r, None, None).await.is_err());
+        assert!(
+            ws_connect(&r, Some("http://evil.example"), None)
+                .await
+                .is_err()
+        );
+        // No CORS headers ever.
+        let resp = http(
+            r.addr,
+            "GET",
+            "/api/v1/health",
+            &[("Host", &r.host), ("Origin", &r.origin)],
+            None,
+        )
+        .await;
+        assert!(resp.header("access-control-allow-origin").is_none());
+        assert!(
+            resp.header("content-security-policy")
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
+        assert_eq!(resp.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(resp.header("referrer-policy"), Some("no-referrer"));
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_mode_is_read_only_by_default() {
+    watchdog(60, async {
+        let fx = fixture(20);
+        let r = start(local_cfg(&fx.store)).await;
+        assert!(r.codes.viewer.is_none() && r.codes.operator.is_none());
+        // Anonymous local viewing.
+        let resp = get(&r, "/api/v1/sessions", None).await;
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.json()["total"], 1);
+        // Commands are disabled.
+        let cmd = serde_json::json!({"id":"c1","op":"select","session_id":fx.session}).to_string();
+        let resp = post(&r, "/api/v1/replay/commands", &cmd, None, None).await;
+        assert_eq!(resp.status, 403);
+        assert_eq!(resp.json()["error"]["code"], "control_disabled");
+        // No pairing code exists, so pairing cannot succeed.
+        let resp = post(&r, "/api/v1/auth/pair", "{\"code\":\"AAAA\"}", None, None).await;
+        assert_eq!(resp.status, 401);
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lan_mode_requires_pairing_roles_and_csrf() {
+    watchdog(60, async {
+        let fx = fixture(20);
+        let mut cfg = lan_cfg(&fx.store);
+        cfg.browser_control = true;
+        let r = start(cfg).await;
+        let viewer = r.codes.viewer.clone().unwrap();
+        let operator = r.codes.operator.clone().unwrap();
+        // No anonymous catalog, stream or capabilities on LAN.
+        for p in [
+            "/api/v1/sessions",
+            "/api/v1/capabilities",
+            "/api/v1/replay/state",
+            "/api/v1/diagnostics",
+        ] {
+            assert_eq!(get(&r, p, None).await.status, 401, "{p}");
+        }
+        assert!(ws_connect(&r, Some(&r.origin), None).await.is_err());
+        // Health stays minimal.
+        let h = get(&r, "/api/v1/health", None).await;
+        assert_eq!(h.status, 200);
+        assert_eq!(h.json(), serde_json::json!({"status":"ok"}));
+        // Bad code.
+        let resp = post(&r, "/api/v1/auth/pair", "{\"code\":\"WRONG\"}", None, None).await;
+        assert_eq!(resp.status, 401);
+        // Viewer session.
+        let (vcookie, vcsrf) = pair(&r, &viewer).await;
+        let set = post(
+            &r,
+            "/api/v1/auth/pair",
+            &serde_json::json!({"code": viewer}).to_string(),
+            None,
+            None,
+        )
+        .await;
+        let sc = set.header("set-cookie").unwrap().to_string();
+        assert!(
+            sc.contains("HttpOnly") && sc.contains("SameSite=Strict") && sc.contains("Path=/"),
+            "{sc}"
+        );
+        assert!(!sc.contains("Domain"), "host-only cookie: {sc}");
+        assert_eq!(
+            get(&r, "/api/v1/sessions", Some(&vcookie)).await.status,
+            200
+        );
+        // Viewer cannot control, even with CSRF and an extra role field.
+        let cmd = serde_json::json!({"id":"c1","op":"select","session_id":fx.session}).to_string();
+        let resp = post(
+            &r,
+            "/api/v1/replay/commands",
+            &cmd,
+            Some(&vcookie),
+            Some(&vcsrf),
+        )
+        .await;
+        assert_eq!(resp.status, 403);
+        assert_eq!(resp.json()["error"]["code"], "role");
+        let resp = post(
+            &r,
+            "/api/v1/replay/commands",
+            &serde_json::json!({"id":"c1","op":"select","session_id":fx.session,"role":"operator"})
+                .to_string(),
+            Some(&vcookie),
+            Some(&vcsrf),
+        )
+        .await;
+        assert_eq!(resp.status, 403);
+        // Operator: CSRF required.
+        let (ocookie, ocsrf) = pair(&r, &operator).await;
+        let resp = post(&r, "/api/v1/replay/commands", &cmd, Some(&ocookie), None).await;
+        assert_eq!(resp.status, 403);
+        assert_eq!(resp.json()["error"]["code"], "csrf");
+        let resp = post(
+            &r,
+            "/api/v1/replay/commands",
+            &cmd,
+            Some(&ocookie),
+            Some(&vcsrf),
+        )
+        .await;
+        assert_eq!(resp.status, 403, "another session's CSRF token");
+        let resp = post(
+            &r,
+            "/api/v1/replay/commands",
+            &cmd,
+            Some(&ocookie),
+            Some(&ocsrf),
+        )
+        .await;
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        assert_eq!(resp.json()["result"], "applied");
+        // Wrong content type / oversize / malformed.
+        let resp = http(
+            r.addr,
+            "POST",
+            "/api/v1/replay/commands",
+            &[
+                ("Host", &r.host),
+                ("Origin", &r.origin),
+                ("Content-Type", "text/plain"),
+                ("Cookie", &ocookie),
+                ("X-Simtel-CSRF", &ocsrf),
+            ],
+            Some(&cmd),
+        )
+        .await;
+        assert_eq!(resp.status, 415);
+        let big = format!("{{\"id\":\"{}\"}}", "a".repeat(70_000));
+        let resp = post(
+            &r,
+            "/api/v1/replay/commands",
+            &big,
+            Some(&ocookie),
+            Some(&ocsrf),
+        )
+        .await;
+        assert_eq!(resp.status, 413);
+        let resp = post(
+            &r,
+            "/api/v1/replay/commands",
+            "{not json",
+            Some(&ocookie),
+            Some(&ocsrf),
+        )
+        .await;
+        assert_eq!(resp.status, 400);
+        assert_eq!(resp.json()["error"]["code"], "malformed");
+        // Viewer WebSocket is closed on logout.
+        let mut ws = ws_hello(&r, Some(&vcookie), 60, None).await;
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_millis(300), &mut seen).await;
+        assert_eq!(seen.of_type("welcome")[0]["role"], "viewer");
+        let resp = post(
+            &r,
+            "/api/v1/auth/logout",
+            "{}",
+            Some(&vcookie),
+            Some(&vcsrf),
+        )
+        .await;
+        assert_eq!(resp.status, 200);
+        read_for(&mut ws, Duration::from_secs(3), &mut seen).await;
+        assert_eq!(seen.close, Some(4401));
+        assert_eq!(
+            get(&r, "/api/v1/sessions", Some(&vcookie)).await.status,
+            401
+        );
+        // Revoke-all invalidates the other viewer sessions.
+        let (v2, _) = pair(&r, &viewer).await;
+        let resp = post(
+            &r,
+            "/api/v1/auth/revoke-all",
+            "{}",
+            Some(&ocookie),
+            Some(&ocsrf),
+        )
+        .await;
+        assert_eq!(resp.status, 200);
+        assert_eq!(get(&r, "/api/v1/sessions", Some(&v2)).await.status, 401);
+        assert_eq!(
+            get(&r, "/api/v1/sessions", Some(&ocookie)).await.status,
+            200
+        );
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pairing_is_rate_limited() {
+    watchdog(60, async {
+        let fx = fixture(20);
+        let r = start(lan_cfg(&fx.store)).await;
+        let mut last = 0;
+        for _ in 0..12 {
+            last = post(&r, "/api/v1/auth/pair", "{\"code\":\"WRONG\"}", None, None)
+                .await
+                .status;
+        }
+        assert_eq!(last, 429);
+        // Even the right code is refused while locked.
+        let ok = post(
+            &r,
+            "/api/v1/auth/pair",
+            &serde_json::json!({"code": r.codes.viewer.clone().unwrap()}).to_string(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(ok.status, 429);
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn errors_do_not_leak_paths_and_api_404_is_json() {
+    watchdog(60, async {
+        let fx = fixture(20);
+        let r = start(local_cfg(&fx.store)).await;
+        let store = fx.store.display().to_string();
+        for p in [
+            "/api/v1/sessions/../../etc/passwd",
+            "/api/v1/sessions/s-0000000000000000",
+            "/api/v1/sessions/%2e%2e",
+            "/api/v1/nope",
+            "/api/v1/sessions?limit=0",
+            "/api/v1/sessions?limit=abc",
+        ] {
+            let resp = get(&r, p, None).await;
+            assert!(resp.status >= 400, "{p}");
+            assert!(!resp.body.contains(&store), "{p}");
+            assert!(
+                resp.json()["error"]["code"].is_string(),
+                "{p}: {}",
+                resp.body
+            );
+        }
+        let resp = get(&r, "/etc/passwd", None).await;
+        assert_eq!(resp.status, 404);
+        let resp = get(&r, "/", None).await;
+        assert_eq!(resp.status, 200);
+        assert!(
+            resp.header("content-type")
+                .unwrap()
+                .starts_with("text/html")
+        );
+        // Catalog items never carry file names.
+        let resp = get(&r, "/api/v1/sessions", None).await;
+        assert!(!resp.body.contains("dash.ld"), "{}", resp.body);
+        let resp = get(&r, &format!("/api/v1/sessions/{}", fx.session), None).await;
+        assert!(!resp.body.contains("dash.ld"));
+        assert!(!resp.body.contains(&store));
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tls_serves_https_with_secure_cookie() {
+    watchdog(60, async {
+        let fx = fixture(20);
+        let ck = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into(), "localhost".into()]).unwrap();
+        let cert = fx.dir.0.join("cert.pem");
+        let key = fx.dir.0.join("key.pem");
+        std::fs::write(&cert, ck.cert.pem()).unwrap();
+        std::fs::write(&key, ck.signing_key.serialize_pem()).unwrap();
+        let mut cfg = lan_cfg(&fx.store);
+        cfg.tls = Some(telemetry_server::TlsFiles { cert, key });
+        let r = start(cfg).await;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ck.cert.der().clone()).unwrap();
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let cc = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let conn = tokio_rustls::TlsConnector::from(std::sync::Arc::new(cc));
+        let body = serde_json::json!({"code": r.codes.viewer.clone().unwrap()}).to_string();
+        let req = format!(
+            "POST /api/v1/auth/pair HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            r.host,
+            r.origin,
+            body.len()
+        );
+        let tcp = tokio::net::TcpStream::connect(r.addr).await.unwrap();
+        let name = rustls_pki_types::ServerName::try_from("127.0.0.1").unwrap();
+        let mut tls = conn.connect(name, tcp).await.unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        tls.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        let _ = tls.read_to_end(&mut out).await;
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert!(text.contains("__Host-simtel_session="), "{text}");
+        assert!(text.contains("; Secure"), "{text}");
+        // Plain HTTP on the TLS port does not get an answer.
+        let resp = tokio::time::timeout(
+            Duration::from_secs(12),
+            http(r.addr, "GET", "/api/v1/health", &[("Host", &r.host)], None),
+        )
+        .await;
+        assert!(resp.map(|x| x.status != 200).unwrap_or(true));
+        r.stop().await;
+    })
+    .await;
+}
+
+// ------------------------------------------------------ S01/S02 streaming
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_handshake_and_native_samples_unchanged() {
+    watchdog(60, async {
+        let fx = fixture(30);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        cfg.autoplay = true;
+        let r = start(cfg).await;
+        let mut ws = ws_hello(
+            &r,
+            None,
+            60,
+            Some(vec![
+                "motec.SPEED",
+                "motec.GEAR",
+                "motec.SUS_TRAVEL_LF",
+                "motec.NOPE",
+            ]),
+        )
+        .await;
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_secs(3), &mut seen).await;
+        // Order: welcome, state, schema, snapshot before any frame.
+        let types: Vec<&str> = seen
+            .texts
+            .iter()
+            .take(4)
+            .map(|v| v["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["welcome", "state", "schema", "snapshot"]);
+        let schema = seen.of_type("schema")[0];
+        assert_eq!(schema["unavailable"], serde_json::json!(["motec.NOPE"]));
+        assert_eq!(schema["subscribed"].as_array().unwrap().len(), 3);
+        assert_eq!(seen.of_type("state")[0]["mode"], "replay");
+        assert_eq!(seen.of_type("state")[0]["synthetic"], true);
+        // ~60 Hz frames, ascending sequence.
+        assert!(
+            seen.frames.len() >= 120,
+            "{} frames in 3 s",
+            seen.frames.len()
+        );
+        for w in seen.frames.windows(2) {
+            assert!(w[1].frame.seq > w[0].frame.seq);
+        }
+        // Every received sample is an actual stored sample (t, value) of
+        // its channel: nothing resampled, interpolated or invented.
+        let mut by_ch: HashMap<u32, usize> = HashMap::new();
+        for f in &seen.frames {
+            for b in &f.frame.blocks {
+                let ch = &fx.data.channels[b.channel as usize];
+                for s in &b.samples {
+                    if s.validity != V_VALID {
+                        continue;
+                    }
+                    let i = ch.timestamps.first_at_or_after(s.t_ns, ch.len());
+                    assert_eq!(
+                        ch.timestamps.at(i),
+                        Some(s.t_ns),
+                        "timestamp of ch {}",
+                        b.channel
+                    );
+                    assert_eq!(ch.value(i).unwrap().0, s.value, "value of ch {}", b.channel);
+                    *by_ch.entry(b.channel).or_default() += 1;
+                }
+            }
+        }
+        assert_eq!(by_ch.len(), 3, "{by_ch:?}");
+        // At 1x, 200 Hz fits in K per frame: no decimation and all samples.
+        let sus = fx
+            .data
+            .channels
+            .iter()
+            .position(|c| c.descriptor.id == "motec.SUS_TRAVEL_LF")
+            .unwrap() as u32;
+        assert!(
+            seen.frames
+                .iter()
+                .all(|f| f.frame.blocks.iter().all(|b| !b.decimated))
+        );
+        let n_sus = by_ch[&sus];
+        assert!(
+            (400..=700).contains(&n_sus),
+            "{n_sus} 200 Hz samples in ~3 s"
+        );
+        // A 20 Hz channel is not shown as 60 Hz: ~20 samples/s only.
+        let gear = fx
+            .data
+            .channels
+            .iter()
+            .position(|c| c.descriptor.id == "motec.GEAR")
+            .unwrap() as u32;
+        assert!(by_ch[&gear] <= 75, "{}", by_ch[&gear]);
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn protocol_violations_close_the_socket() {
+    watchdog(60, async {
+        let fx = fixture(20);
+        let r = start(local_cfg(&fx.store)).await;
+        // Unsupported protocol: actionable error + 4406.
+        let mut ws = ws_connect(&r, Some(&r.origin), None).await.unwrap();
+        ws.send(Message::Text(
+            "{\"type\":\"hello\",\"protocols\":[99]}".into(),
+        ))
+        .await
+        .unwrap();
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_secs(3), &mut seen).await;
+        assert_eq!(seen.of_type("error")[0]["code"], "unsupported_protocol");
+        assert_eq!(seen.close, Some(4406));
+        // Garbage hello.
+        let mut ws = ws_connect(&r, Some(&r.origin), None).await.unwrap();
+        ws.send(Message::Text("not json".into())).await.unwrap();
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_secs(3), &mut seen).await;
+        assert_eq!(seen.close, Some(4400));
+        // Binary from the client after hello.
+        let mut ws = ws_hello(&r, None, 60, None).await;
+        ws.send(Message::Binary(vec![1, 2, 3].into()))
+            .await
+            .unwrap();
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_secs(3), &mut seen).await;
+        assert_eq!(seen.close, Some(4400));
+        // Bad rate.
+        let mut ws = ws_hello(&r, None, 45, None).await;
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_secs(3), &mut seen).await;
+        assert_eq!(seen.close, Some(4400));
+        // Oversized message is rejected by the transport limit.
+        let mut ws = ws_hello(&r, None, 60, None).await;
+        let big = format!(
+            "{{\"type\":\"subscribe\",\"channels\":[\"{}\"]}}",
+            "x".repeat(70_000)
+        );
+        let _ = ws.send(Message::Text(big.into())).await;
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_secs(3), &mut seen).await;
+        assert!(seen.close.is_some() || seen.texts.len() < 10);
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fanout_slow_client_does_not_stall_healthy_clients() {
+    watchdog(90, async {
+        let fx = fixture(60);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        cfg.autoplay = true;
+        cfg.max_clients = 5;
+        let r = start(cfg).await;
+        // Slow client: completes the handshake, then never reads.
+        let slow = ws_hello(&r, None, 60, None).await;
+        let mut healthy = Vec::new();
+        for rate in [60, 60, 30] {
+            healthy.push(ws_hello(&r, None, rate, None).await);
+        }
+        // In-process stuck client: registered like a socket client but never
+        // drains its frame slot or reliable queue (deterministic, unlike a
+        // socket whose kernel buffers absorb megabytes).
+        let stuck = r
+            .hub
+            .register(
+                60,
+                telemetry_server::auth::Role::Viewer,
+                None,
+                None,
+                std::sync::Arc::from("{\"type\":\"welcome\"}"),
+            )
+            .unwrap();
+        // Max-client cap: the sixth is refused with an actionable error.
+        let mut sixth = ws_hello(&r, None, 60, None).await;
+        let mut s6 = Seen::default();
+        read_for(&mut sixth, Duration::from_secs(2), &mut s6).await;
+        assert_eq!(s6.close, Some(4429));
+        assert_eq!(s6.of_type("error")[0]["code"], "too_many_clients");
+        let pos0 = r.hub.state_value()["position_ns"].as_i64().unwrap();
+        let t0 = Instant::now();
+        let mut results = Vec::new();
+        let tasks: Vec<_> = healthy
+            .into_iter()
+            .map(|mut ws| {
+                tokio::spawn(async move {
+                    let mut s = Seen::default();
+                    read_for(&mut ws, Duration::from_secs(5), &mut s).await;
+                    s
+                })
+            })
+            .collect();
+        for t in tasks {
+            results.push(t.await.unwrap());
+        }
+        let el = t0.elapsed().as_secs_f64();
+        let pos1 = r.hub.state_value()["position_ns"].as_i64().unwrap();
+        // Source keeps progressing (~1x) despite the slow client.
+        let advanced = (pos1 - pos0) as f64 / 1e9;
+        assert!(
+            advanced > 0.8 * el,
+            "source advanced {advanced:.2} s in {el:.2} s"
+        );
+        for (k, s) in results.iter().enumerate() {
+            let rate = if k == 2 { 30.0 } else { 60.0 };
+            let skip = s.frames.len().min(10);
+            let n = s.frames.len() - skip;
+            let fps = n as f64 / (el - 0.2);
+            assert!(
+                fps >= 0.9 * rate,
+                "client {k}: {fps:.1} fps, expected >= 90% of {rate}"
+            );
+            // Sequence gaps only from replacement; healthy clients have none or few.
+            let gaps: u64 = s
+                .frames
+                .windows(2)
+                .map(|w| w[1].frame.seq - w[0].frame.seq - 1)
+                .sum();
+            assert!(gaps <= 5, "client {k}: {gaps} skipped frames");
+        }
+        // The stuck client's frames were replaced (slot bound 2), not queued.
+        let replaced = stuck
+            .slot
+            .replaced
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert!(replaced > 200, "{replaced}");
+        // Overflowing its reliable queue (32) disconnects it with 4408 ...
+        for _ in 0..20 {
+            let _ = r.hub.subscribe(stuck.id, None, None);
+        }
+        assert_eq!(
+            stuck.slot.close.load(std::sync::atomic::Ordering::SeqCst),
+            4408
+        );
+        assert!(r.hub.diagnostics()["slow_disconnects"].as_u64().unwrap() >= 1);
+        // ... while the healthy clients keep their cadence.
+        let mut again = ws_hello(&r, None, 60, None).await;
+        let mut sa = Seen::default();
+        read_for(&mut again, Duration::from_secs(2), &mut sa).await;
+        assert!(sa.close.is_none(), "{:?}", sa.close);
+        assert!(sa.frames.len() >= 100, "{}", sa.frames.len());
+        r.hub.unregister(stuck.id);
+        drop(slow);
+        let rep = r.stop().await;
+        assert!(rep.replay_stopped);
+        assert_eq!(rep.clients_left, 0);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_with_clients_is_bounded() {
+    watchdog(60, async {
+        let fx = fixture(30);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        cfg.autoplay = true;
+        let r = start(cfg).await;
+        let _a = ws_hello(&r, None, 60, None).await;
+        let _b = ws_hello(&r, None, 30, None).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let t = Instant::now();
+        let rep = r.stop().await;
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(rep.replay_stopped);
+        assert_eq!(rep.clients_left, 0);
+    })
+    .await;
+}
+
+// --------------------------------------------------- S04/S09 control path
+
+async fn operator(r: &Running) -> (String, String) {
+    pair(r, r.codes.operator.as_deref().unwrap()).await
+}
+
+async fn cmd(r: &Running, c: &(String, String), body: serde_json::Value) -> Resp {
+    post(
+        r,
+        "/api/v1/replay/commands",
+        &body.to_string(),
+        Some(&c.0),
+        Some(&c.1),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_controls_epochs_and_staleness() {
+    watchdog(90, async {
+        let fx = fixture(60);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.browser_control = true;
+        let r = start(cfg).await;
+        let op = operator(&r).await;
+        let mut ws = ws_hello(&r, None, 60, Some(vec!["motec.SPEED", "motec.G_LAT", "motec.BRAKE"])).await;
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_millis(300), &mut seen).await;
+        assert_eq!(seen.of_type("state")[0]["lifecycle"], "idle");
+        // Select → ready (schema + snapshot arrive).
+        let resp = cmd(&r, &op, serde_json::json!({"id":"s1","op":"select","session_id":fx.session})).await;
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        assert_eq!(resp.json()["state"]["lifecycle"], "ready");
+        // Wrong session id.
+        let resp = cmd(&r, &op, serde_json::json!({"id":"p0","op":"play","session_id":"s-0000000000000000"})).await;
+        assert_eq!(resp.status, 409);
+        assert_eq!(resp.json()["reason"], "wrong_session");
+        // Play.
+        let resp = cmd(&r, &op, serde_json::json!({"id":"p1","op":"play","session_id":fx.session})).await;
+        assert_eq!(resp.json()["state"]["lifecycle"], "playing");
+        let epoch = resp.json()["state"]["epoch"].as_u64().unwrap();
+        read_for(&mut ws, Duration::from_millis(800), &mut seen).await;
+        // Stale epoch rejected.
+        let resp = cmd(&r, &op, serde_json::json!({"id":"x1","op":"pause","session_id":fx.session,"epoch":epoch + 100})).await;
+        assert_eq!(resp.status, 409);
+        assert_eq!(resp.json()["reason"], "stale_epoch");
+        // Invalid values.
+        for bad in [
+            serde_json::json!({"id":"x2","op":"seek","session_id":fx.session,"epoch":epoch,"position_ns":-1.0}),
+            serde_json::json!({"id":"x3","op":"seek","session_id":fx.session,"epoch":epoch,"position_ns":1e30}),
+            serde_json::json!({"id":"x4","op":"speed","session_id":fx.session,"speed":3.0}),
+            serde_json::json!({"id":"bad id!","op":"play","session_id":fx.session}),
+            serde_json::json!({"id":"x5","op":"explode","session_id":fx.session}),
+        ] {
+            let resp = cmd(&r, &op, bad.clone()).await;
+            assert_eq!(resp.status, 400, "{bad} -> {}", resp.body);
+        }
+        // Seek forward: new epoch; frames of the new epoch start at the target.
+        let target = 30_000_000_000i64;
+        let resp = cmd(&r, &op, serde_json::json!({"id":"k1","op":"seek","session_id":fx.session,"epoch":epoch,"position_ns":target})).await;
+        assert_eq!(resp.json()["result"], "accepted", "{}", resp.body);
+        let before = seen.frames.len();
+        read_for(&mut ws, Duration::from_millis(1500), &mut seen).await;
+        let new_epoch = seen.of_type("state").last().unwrap()["epoch"].as_u64().unwrap() as u32;
+        assert!(u64::from(new_epoch) > epoch);
+        let after: Vec<_> = seen.frames[before..].iter().filter(|f| f.frame.epoch == new_epoch).collect();
+        assert!(!after.is_empty());
+        for f in &after {
+            for b in &f.frame.blocks {
+                for s in &b.samples {
+                    assert!(s.t_ns >= target, "old sample leaked across epoch: {}", s.t_ns);
+                }
+            }
+        }
+        // A snapshot was sent for the new epoch.
+        assert!(seen.of_type("snapshot").iter().any(|s| s["epoch"].as_u64() == Some(u64::from(new_epoch))));
+        // Pause: frames stop, heartbeats continue, lifecycle paused.
+        let resp = cmd(&r, &op, serde_json::json!({"id":"pa","op":"pause","session_id":fx.session,"epoch":new_epoch})).await;
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut ps = Seen { channel_count: seen.channel_count, epoch: new_epoch, ..Seen::default() };
+        read_for(&mut ws, Duration::from_millis(2300), &mut ps).await;
+        assert!(ps.frames.len() <= 2, "{} frames while paused", ps.frames.len());
+        assert!(!ps.of_type("heartbeat").is_empty());
+        assert_eq!(r.hub.state_value()["lifecycle"], "paused");
+        // Speed while paused, then resume.
+        let resp = cmd(&r, &op, serde_json::json!({"id":"sp","op":"speed","session_id":fx.session,"speed":5.0})).await;
+        assert_eq!(resp.status, 200);
+        let resp = cmd(&r, &op, serde_json::json!({"id":"re","op":"resume","session_id":fx.session,"epoch":new_epoch})).await;
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        let mut rs = Seen { channel_count: seen.channel_count, epoch: new_epoch, ..Seen::default() };
+        read_for(&mut ws, Duration::from_secs(1), &mut rs).await;
+        assert_eq!(r.hub.state_value()["speed"], 5.0);
+        // At 5x, 60 Hz channels exceed nothing but G_LAT invalid samples
+        // around t=10 s are not in this window; frames keep flowing.
+        assert!(rs.frames.len() > 30);
+        // Stop: back to ready at 0, new generation.
+        let g0 = r.hub.state_value()["generation"].as_u64().unwrap();
+        let t = Instant::now();
+        let resp = cmd(&r, &op, serde_json::json!({"id":"st","op":"stop","session_id":fx.session})).await;
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert_eq!(resp.json()["state"]["lifecycle"], "ready");
+        assert!(resp.json()["state"]["generation"].as_u64().unwrap() > g0);
+        assert_eq!(resp.json()["state"]["position_ns"], 0);
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_samples_and_valid_zero_are_distinct() {
+    watchdog(60, async {
+        let fx = fixture(30);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.browser_control = true;
+        let r = start(cfg).await;
+        let op = operator(&r).await;
+        cmd(&r, &op, serde_json::json!({"id":"s","op":"select","session_id":fx.session})).await;
+        // Start just before the invalid G_LAT run at 10.0..10.5 s.
+        let resp = cmd(&r, &op, serde_json::json!({"id":"k","op":"seek","session_id":fx.session,"epoch":r.hub.epoch(),"position_ns":9_000_000_000i64})).await;
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        let mut ws = ws_hello(&r, None, 60, Some(vec!["motec.G_LAT", "motec.BRAKE"])).await;
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_millis(300), &mut seen).await;
+        cmd(&r, &op, serde_json::json!({"id":"p","op":"play","session_id":fx.session})).await;
+        read_for(&mut ws, Duration::from_secs(3), &mut seen).await;
+        let glat = fx.data.channels.iter().position(|c| c.descriptor.id == "motec.G_LAT").unwrap() as u32;
+        let brake = fx.data.channels.iter().position(|c| c.descriptor.id == "motec.BRAKE").unwrap() as u32;
+        let mut invalid = 0;
+        let mut zero = 0;
+        for f in &seen.frames {
+            for b in &f.frame.blocks {
+                for s in &b.samples {
+                    if b.channel == glat && s.validity == telemetry_server::protocol::V_INVALID {
+                        assert!(s.value.is_nan());
+                        assert!((10_000_000_000..10_500_000_000).contains(&s.t_ns));
+                        invalid += 1;
+                    }
+                    if b.channel == brake && s.validity == V_VALID && s.value == 0.0 {
+                        zero += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(invalid, 10, "all 10 invalid G_LAT samples arrive as invalid");
+        assert!(zero > 10, "valid zero brake samples arrive as valid 0.0");
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ten_x_replay_is_decimated_with_real_samples_and_counts() {
+    watchdog(60, async {
+        let fx = fixture(60);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        cfg.autoplay = true;
+        cfg.initial_speed = 10.0;
+        let r = start(cfg).await;
+        let mut ws = ws_hello(&r, None, 60, Some(vec!["motec.SUS_TRAVEL_LF"])).await;
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_secs(2), &mut seen).await;
+        let ch = fx
+            .data
+            .channels
+            .iter()
+            .position(|c| c.descriptor.id == "motec.SUS_TRAVEL_LF")
+            .unwrap();
+        let data = &fx.data.channels[ch];
+        let mut dec = 0;
+        let mut represented = 0u64;
+        for f in &seen.frames {
+            for b in &f.frame.blocks {
+                assert!(b.samples.len() <= 16);
+                represented += u64::from(b.represented);
+                if b.decimated {
+                    dec += 1;
+                    assert!(b.represented as usize > b.samples.len());
+                }
+                for s in &b.samples {
+                    let i = data.timestamps.first_at_or_after(s.t_ns, data.len());
+                    assert_eq!(data.timestamps.at(i), Some(s.t_ns));
+                    assert_eq!(data.value(i).unwrap().0, s.value);
+                }
+            }
+        }
+        assert!(dec > 10, "{dec} decimated blocks at 10x");
+        // ~2000 samples/s of source data are represented, not silently lost.
+        assert!(represented > 2500, "{represented}");
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_refreshes_after_cli_import_and_empty_session_is_not_playable() {
+    watchdog(60, async {
+        let fx = fixture(20);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.browser_control = true;
+        let r = start(cfg).await;
+        assert_eq!(get(&r, "/api/v1/sessions", None).await.json()["total"], 1);
+        // Concurrent writer while the server holds read-only handles.
+        let store = fx.store.clone();
+        let id2 = tokio::task::spawn_blocking(move || import_more(&store, 25))
+            .await
+            .unwrap();
+        let resp = get(&r, "/api/v1/sessions", None).await;
+        assert_eq!(resp.json()["total"], 2, "{}", resp.body);
+        // Empty (header-only) recording: listed, labelled, not playable.
+        let empty = {
+            let ch = telemetry_motec::writer::WriterChannel::from_raw(
+                "SPEED",
+                "m/s",
+                60,
+                &telemetry_core::sample::RawValues::F32(vec![]),
+            );
+            let ld = telemetry_motec::writer::write_ld(
+                &telemetry_motec::writer::WriterHeader::synthetic(
+                    "Synthetic Car",
+                    "Synthetic Venue",
+                ),
+                &[ch],
+            );
+            let s = telemetry_motec::import_ld(
+                telemetry_motec::InputFile {
+                    file_name: "empty.ld",
+                    bytes: &ld,
+                },
+                None,
+                &telemetry_motec::ImportOptions::default(),
+            )
+            .unwrap();
+            let (mut st, _) = telemetry_storage::Store::open(
+                &fx.store,
+                telemetry_storage::StoreOptions {
+                    min_free_bytes: 0,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            st.insert_session(&s).unwrap();
+            s.meta.id.as_str().to_string()
+        };
+        let resp = get(&r, "/api/v1/sessions?non_empty=false", None).await;
+        let items = resp.json()["items"].as_array().unwrap().clone();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], empty);
+        assert_eq!(items[0]["non_empty"], false);
+        let op = operator(&r).await;
+        let resp = cmd(
+            &r,
+            &op,
+            serde_json::json!({"id":"s","op":"select","session_id":empty}),
+        )
+        .await;
+        assert_eq!(resp.status, 200);
+        let resp = cmd(
+            &r,
+            &op,
+            serde_json::json!({"id":"p","op":"play","session_id":empty}),
+        )
+        .await;
+        assert_eq!(resp.status, 409);
+        assert_eq!(resp.json()["reason"], "not_ready");
+        // Laps are always reported with certainty.
+        let laps = get(&r, &format!("/api/v1/sessions/{}/laps", fx.session), None)
+            .await
+            .json();
+        for l in laps["laps"].as_array().unwrap() {
+            assert_eq!(l["certainty"], "uncertain");
+            assert_eq!(l["pb_candidate"], false);
+        }
+        // Pagination bounds.
+        let p = get(&r, "/api/v1/sessions?limit=1&offset=1", None)
+            .await
+            .json();
+        assert_eq!(p["items"].as_array().unwrap().len(), 1);
+        assert_eq!(p["total"], 3);
+        assert_eq!(
+            get(&r, "/api/v1/sessions?limit=201", None).await.status,
+            400
+        );
+        let _ = id2;
+        r.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subscribe_changes_channels_and_rate() {
+    watchdog(60, async {
+        let fx = fixture(30);
+        let mut cfg = local_cfg(&fx.store);
+        cfg.initial_session = Some(fx.session.clone());
+        cfg.autoplay = true;
+        let r = start(cfg).await;
+        let mut ws = ws_hello(&r, None, 60, Some(vec!["motec.SPEED"])).await;
+        let mut seen = Seen::default();
+        read_for(&mut ws, Duration::from_millis(500), &mut seen).await;
+        ws.send(Message::Text(
+            serde_json::json!({"type":"subscribe","channels":["motec.RPMS","motec.THROTTLE"],"rate_hz":30}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+        let mut s2 = Seen { channel_count: seen.channel_count, ..Seen::default() };
+        read_for(&mut ws, Duration::from_secs(2), &mut s2).await;
+        let schema = s2.of_type("schema");
+        assert_eq!(schema.len(), 1);
+        assert_eq!(schema[0]["subscribed"].as_array().unwrap().len(), 2);
+        let late: Vec<_> = s2.frames.iter().filter(|f| f.frame.rate_hz == 30).collect();
+        assert!(late.len() >= 45, "{}", late.len());
+        let speed = fx.data.channels.iter().position(|c| c.descriptor.id == "motec.SPEED").unwrap() as u32;
+        for f in &late {
+            assert!(f.frame.blocks.iter().all(|b| b.channel != speed));
+        }
+        // Ping/pong for clock correlation.
+        ws.send(Message::Text("{\"type\":\"ping\",\"nonce\":7}".into())).await.unwrap();
+        let mut s3 = Seen { channel_count: seen.channel_count, ..Seen::default() };
+        read_for(&mut ws, Duration::from_millis(500), &mut s3).await;
+        assert_eq!(s3.of_type("pong")[0]["nonce"], 7);
+        r.stop().await;
+    })
+    .await;
+}

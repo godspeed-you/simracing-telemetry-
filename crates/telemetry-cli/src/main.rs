@@ -149,6 +149,8 @@ enum Cmd {
     },
     /// Replay a stored session through the deterministic replay engine
     Replay(ReplayArgs),
+    /// Serve the dashboard and replay stream over HTTP/WebSocket (SPEC-002, replay only)
+    Serve(ServeArgs),
     /// Check environment and store health
     Doctor {
         #[command(flatten)]
@@ -192,6 +194,8 @@ enum Cmd {
 enum Profile {
     Small,
     Representative,
+    /// Export-shaped channel names for dashboard tests (SPEC-002), 120 s
+    Dashboard,
 }
 
 #[derive(Args, Debug)]
@@ -264,6 +268,60 @@ struct ReplayArgs {
     /// Output queue capacity (events)
     #[arg(long, default_value_t = 64)]
     queue: usize,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ServeArgs {
+    #[command(flatten)]
+    store: StoreArg,
+    /// Listen address (loopback by default; non-loopback needs --lan)
+    #[arg(long, default_value = "127.0.0.1:8080")]
+    bind: std::net::SocketAddr,
+    /// Explicit LAN mode: pairing required for every browser
+    #[arg(long)]
+    lan: bool,
+    /// Permit binding 0.0.0.0/:: in LAN mode (needs --allowed-host)
+    #[arg(long)]
+    allow_wildcard_bind: bool,
+    /// Extra Host/Origin name accepted, e.g. rig.local:8080 (repeatable)
+    #[arg(long = "allowed-host")]
+    allowed_hosts: Vec<String>,
+    /// Allow replay control from browsers paired with the operator code
+    #[arg(long)]
+    browser_control: bool,
+    /// PEM certificate chain for HTTPS/WSS (with --tls-key)
+    #[arg(long, requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+    /// PEM private key for HTTPS/WSS (with --tls-cert)
+    #[arg(long, requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+    /// Maximum streaming browser clients (1..=64)
+    #[arg(long, default_value_t = 8)]
+    max_clients: usize,
+    /// Maximum channels per client subscription (1..=256)
+    #[arg(long, default_value_t = 256)]
+    max_channels: usize,
+    /// Maximum concurrent HTTP connections (4..=1024)
+    #[arg(long, default_value_t = 64)]
+    max_connections: usize,
+    /// Refuse to load sessions with more samples than this
+    #[arg(long, default_value_t = 200_000_000)]
+    max_session_samples: u64,
+    /// Select this session at startup (in-process owner control)
+    #[arg(long)]
+    session: Option<String>,
+    /// Start playing the --session immediately
+    #[arg(long)]
+    autoplay: bool,
+    /// Initial replay speed (0.25, 0.5, 1, 2, 5, 10)
+    #[arg(long, default_value_t = 1.0)]
+    speed: f64,
+    /// Async worker threads (1..=4)
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u16).range(1..=4))]
+    threads: u16,
+    /// Print the startup information as one JSON line
     #[arg(long)]
     json: bool,
 }
@@ -1245,6 +1303,126 @@ fn cmd_raw_inspect(file: &Path, json_out: bool) -> CliResult<bool> {
     Ok(rec.issue.is_none())
 }
 
+fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
+    use telemetry_server::{ServeConfig, Server, TlsFiles};
+    let store = a.store.store.clone().unwrap_or_else(default_store);
+    let mut cfg = ServeConfig::new(store.clone());
+    cfg.bind = a.bind;
+    cfg.lan = a.lan;
+    cfg.allow_wildcard_bind = a.allow_wildcard_bind;
+    cfg.allowed_hosts = a.allowed_hosts;
+    cfg.browser_control = a.browser_control;
+    cfg.max_clients = a.max_clients;
+    cfg.max_channels = a.max_channels;
+    cfg.max_connections = a.max_connections;
+    cfg.max_session_samples = a.max_session_samples;
+    cfg.initial_session = a.session;
+    cfg.autoplay = a.autoplay;
+    cfg.initial_speed = a.speed;
+    if let (Some(cert), Some(key)) = (a.tls_cert, a.tls_key) {
+        cfg.tls = Some(TlsFiles { cert, key });
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(usize::from(a.threads))
+        .max_blocking_threads(8)
+        .thread_name("simtel-serve")
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start runtime: {e}"))?;
+    let json_out = a.json;
+    let report = rt.block_on(async move {
+        let server = Server::bind(cfg.clone()).await.map_err(|e| e.to_string())?;
+        let addr = server.local_addr();
+        let codes = server.pairing_codes().clone();
+        if json_out {
+            outln!(
+                "{}",
+                json!({
+                    "event": "listening",
+                    "addr": addr.to_string(),
+                    "urls": server.urls(),
+                    "mode": if cfg.lan { "lan" } else { "local" },
+                    "tls": cfg.tls.is_some(),
+                    "browser_control": cfg.browser_control,
+                    "dashboard_embedded": Server::has_dashboard(),
+                    "viewer_code": codes.viewer,
+                    "operator_code": codes.operator,
+                    "warnings": server.warnings(),
+                })
+            );
+        } else {
+            outln!(
+                "simtel serve {} — REPLAY ONLY (no live simulator source)",
+                env!("CARGO_PKG_VERSION")
+            );
+            outln!("store      {}", store.display());
+            for u in server.urls() {
+                outln!("open       {u}");
+            }
+            outln!(
+                "mode       {}; browser control {}",
+                if cfg.lan {
+                    "LAN (pairing required)"
+                } else {
+                    "local (loopback only)"
+                },
+                if cfg.browser_control {
+                    "ENABLED for the operator code"
+                } else {
+                    "disabled"
+                }
+            );
+            if !Server::has_dashboard() {
+                outln!("note       this build has no embedded dashboard (API only)");
+            }
+            if let Some(c) = &codes.viewer {
+                outln!("viewer code   {c}   (pair tablets; valid until the server stops)");
+            }
+            if let Some(c) = &codes.operator {
+                outln!("operator code {c}   (grants replay control; keep private)");
+            }
+            for w in server.warnings() {
+                outln!("WARNING    {w}");
+            }
+            outln!("press Ctrl-C to stop");
+        }
+        let report = server.run(shutdown_signal()).await;
+        Ok::<_, String>(report)
+    })?;
+    if report.replay_stopped && report.clients_left == 0 {
+        eprintln!("simtel serve: stopped cleanly");
+        Ok(true)
+    } else {
+        eprintln!(
+            "simtel serve: stopped with problems (replay stopped: {}, clients left: {})",
+            report.replay_stopped, report.clients_left
+        );
+        Ok(false)
+    }
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(s) => s,
+                Err(_) => {
+                    let _ = tokio::signal::ctrl_c().await;
+                    return;
+                }
+            };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 fn run() -> CliResult<bool> {
     let cli = Cli::parse();
     match cli.cmd {
@@ -1312,13 +1490,18 @@ fn run() -> CliResult<bool> {
             outln!("exported {}", m.display());
         }
         Cmd::Replay(a) => cmd_replay(a)?,
+        Cmd::Serve(a) => return cmd_serve(a),
         Cmd::Doctor { store, deep, json } => return cmd_doctor(&store, deep, json),
         Cmd::SynthLd { out, profile } => {
-            let p = match profile {
-                Profile::Small => telemetry_motec::synth::SynthProfile::SMALL,
-                Profile::Representative => telemetry_motec::synth::SynthProfile::REPRESENTATIVE,
+            let (ld, ldx) = match profile {
+                Profile::Small => {
+                    telemetry_motec::synth::generate(telemetry_motec::synth::SynthProfile::SMALL)
+                }
+                Profile::Representative => telemetry_motec::synth::generate(
+                    telemetry_motec::synth::SynthProfile::REPRESENTATIVE,
+                ),
+                Profile::Dashboard => telemetry_motec::synth::generate_dashboard(120, 40),
             };
-            let (ld, ldx) = telemetry_motec::synth::generate(p);
             let ldx_path = out.with_extension("ldx");
             for (path, b) in [(&out, &ld), (&ldx_path, &ldx)] {
                 std::fs::write(path, b).map_err(|e| format!("{}: {e}", path.display()))?;
