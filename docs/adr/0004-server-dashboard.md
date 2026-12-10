@@ -86,8 +86,10 @@ and a replay engine with a bounded control queue and an out-of-band cancel
   of the store format (protocol version 1).
 * Display decimation happens only in the hub's accumulators (D4). If a channel
   has more than *K* = 16 samples within one frame period, the frame carries a
-  subset of actual samples: the first and last sample, the minimum and maximum
-  of each bucket, and every invalid or gap marker. Each one keeps its own
+  subset of actual samples: per run of drawable samples its first and last
+  sample and per-bucket minimum and maximum; per run of invalid/gap markers its
+  first and last marker. When over budget, valid samples between markers are
+  dropped rather than bridged (`docs/PROTOCOL-002.md` §5). Each one keeps its own
   timestamp, and the block carries the number of samples it represents. No
   values are interpolated or invented. A sample that is held by a numeric
   widget across display frames is never re-sent as a new measurement.
@@ -108,12 +110,17 @@ and a replay engine with a bounded control queue and an out-of-band cancel
   printed once on the server's own terminal. They are kept only as SHA-256 in
   memory and are never written to disk, logs, URLs or `localStorage`.
   `POST /api/v1/auth/pair` exchanges a code for a 256-bit opaque session token
-  in an `HttpOnly; SameSite=Strict; Path=/` host-only cookie (`Secure` with
-  TLS). The server stores only the token's SHA-256, together with the role,
+  in an `HttpOnly; SameSite=Strict; Path=/` host-only cookie (`Secure` and the
+  `__Host-` prefix with TLS). Cookies are not port-scoped, so the cookie name
+  carries the server port (`simtel_session_PORT`): other services on the same
+  host name do not shadow it, and a planted cookie of the same name cannot
+  hide a valid one (every value is checked). The server stores only the token's SHA-256, together with the role,
   a CSRF token, an idle timeout (viewer 12 h, operator 2 h) and an absolute
   expiry (24 h).
   Sessions live in memory only, so a restart invalidates them. There are at most
-  32 sessions. Logout and `revoke-all` (operator) take effect immediately,
+  32 sessions; when the table is full, the least recently used viewer session
+  is evicted (operator sessions never are), so repeated pairing cannot lock
+  out new browsers until a restart. Logout and `revoke-all` (operator) take effect immediately,
   including on open WebSockets: every WebSocket rechecks its session at each
   heartbeat (1 s).
 * **Roles.** `viewer` can read the catalog and the stream. `operator` can also
@@ -129,9 +136,17 @@ and a replay engine with a bounded control queue and an out-of-band cancel
   ever sent. The WebSocket upgrade requires an exact `Origin`. There is no
   non-browser mutation path, and local control from the CLI happens in-process
   (`simtel serve --session ID --autoplay`).
-* **Rate limits.** Pairing failures go through a global token bucket (10/min)
-  and a per-IP table bounded to 64 entries (5 failures in 5 min lock that IP for
-  5 min; the oldest entry is evicted). Commands are limited to 20/s per session.
+* **Rate limits.** A per-IP table bounded to 64 entries locks an address for
+  5 min after 5 failures in 5 min (the oldest entry is evicted); a locked
+  address cannot pair even with a correct code. Wrong codes from all addresses
+  share a global budget of 10/min; beyond it further wrong guesses are
+  answered `rate_limited`. A correct code from an unlocked address always
+  pairs, so flooding wrong codes cannot block the owner (security review,
+  2026-12-10). Commands are limited to 20/s per session.
+* **Connection bounds.** At most `--max-connections` concurrent connections,
+  at most 16 per non-loopback peer address, a 10 s header-read timeout and a
+  10 s whole-body deadline for request bodies (64 KiB), so one LAN host cannot
+  hold every connection slot.
 * **Headers.** Every response carries a strict CSP (`default-src 'self'`, no
   inline script, `frame-ancestors 'none'`, `connect-src 'self'`),
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,

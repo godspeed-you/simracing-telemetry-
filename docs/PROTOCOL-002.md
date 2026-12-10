@@ -90,6 +90,9 @@ telemetry frames (§5).
 The reliable queue holds 32 messages per client. If it is full, the client is
 disconnected with close code **4408** (`slow_client`). The client must
 reconnect and resynchronize. Reliable messages are never dropped silently.
+A client whose socket accepts no data for 5 s (for example, one that stops
+reading while the kernel buffers absorbed the backlog) is dropped without a
+close frame and counted in `write_timeouts`.
 
 ### Client → server text messages
 
@@ -229,9 +232,21 @@ marker on every channel and counts the jump.
 
 **Decimation.** A block is never larger than *K* = 16 samples. If more than
 *K* samples arrived for a channel within one frame period, the block contains
-real samples: the first and the last, plus the minimum and maximum of equal
-buckets in between, with gap markers and invalid samples always kept. All of
-them are ordered by time, flagged `DECIMATED`, and *r* holds the true count.
+real samples only, ordered by time, flagged `DECIMATED`, with *r* holding the
+true count:
+
+- The samples are split into runs of drawable samples (valid, stale) and runs
+  of markers (invalid, gap).
+- Every marker run keeps its first and last marker, so the client always
+  breaks the line there and sees the extent of the invalid/gap region.
+- Every drawable run keeps its first and last sample and, as the budget
+  allows, the minimum and maximum of equal buckets inside it.
+- If even that exceeds *K* (e.g. rapidly alternating valid/invalid samples at
+  10x), the shortest drawable run lying between two marker runs is dropped
+  and the three runs become one marker span, from its first to its last
+  marker. Valid display data is lost (and flagged), but a line is never drawn
+  across an invalid sample or gap.
+
 Values are never interpolated, averaged or extrapolated. Golden vectors:
 `crates/telemetry-server/testdata/protocol-v1-vectors.json`, used by the Rust
 and TypeScript tests.
@@ -239,14 +254,17 @@ and TypeScript tests.
 ## 6. Diagnostics
 
 `GET /api/v1/diagnostics` (all values are bounded counters or gauges):
-`source` (lifecycle, generation, epoch, position), `samples_in`,
-`samples_out_frames`, `frames` per rate, `decimated_blocks`, observed rates of
-up to 256 channels (samples per source second over the last 5 source seconds),
-`clients` (count, per client: rate, frames sent, frames replaced,
-reliable high-water, connected seconds), `control_rejects` by reason,
-`reconnects`, `pairing_failures`, `last_frame_age_ms`, `process`
-(`rss_bytes`, `cpu_seconds`; Linux `/proc/self`, `null` elsewhere). Nothing
-is logged per frame.
+`source` (lifecycle, generation, epoch, position, session), `samples_in`,
+`frames` per rate (30/60), `decimated_blocks`, `channels` (nominal and
+observed rate of up to 256 channels: samples per source second over the last
+5 source seconds), `clients` (per client: role, rate, subscribed channels,
+frames sent, frames replaced, reliable high-water, connected seconds),
+`client_limit`, `clients_rejected`, `slow_disconnects` (reliable queue full,
+close 4408), `write_timeouts` (a socket write blocked for 5 s; the client is
+dropped without a close frame), `control_rejects` (`busy`, `stale_epoch`,
+`other`), `source_reconnects`, `stop_timeouts`, `pairing_failures`,
+`auth_sessions`, `last_frame_age_ms`, `process` (`rss_bytes`, `cpu_seconds`;
+Linux `/proc/self`, `null` elsewhere). Nothing is logged per frame.
 
 ## 7. Limits and memory bound
 

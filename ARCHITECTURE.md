@@ -1,11 +1,12 @@
 # Architecture
 Status: proposed target architecture; ADRs record rationale. The v0.0.1
-candidate (SPEC-001, replay-only) implements the parts listed under
+release (SPEC-001, replay-only) and the v0.0.2 candidate (SPEC-002,
+replay-only server and dashboard) implement the parts listed under
 "Implementation status" below. Everything else in this document is still
 design, not implementation.
 
 ## Components
-Rust workspace: `telemetry-core` (units, samples, sessions, capabilities, source contracts), `telemetry-motec` (LD/LDX and optional CSV), `telemetry-replay` (virtual clock), `telemetry-storage` (SQLite metadata + immutable compressed chunks), `telemetry-analysis` (pure algorithms), `telemetry-server` (Axum HTTP/WS), `telemetry-acevo` (Windows adapter), `telemetry-windows` (lifecycle), `telemetry-cli` (single binary). Avoid empty crates until needed. Svelte/TypeScript frontend, Canvas/uPlot for traces; static build embedded in executable. No Node or Python runtime dependency in release. Linux supports import, replay, server and analysis; Windows adds native acquisition. Adapter dependencies must not enter core.
+Rust workspace: `telemetry-core` (units, samples, sessions, capabilities, source contracts), `telemetry-motec` (LD/LDX and optional CSV), `telemetry-replay` (virtual clock), `telemetry-storage` (SQLite metadata + immutable compressed chunks), `telemetry-analysis` (pure algorithms), `telemetry-server` (Axum HTTP/WS), `telemetry-acevo` (Windows adapter), `telemetry-windows` (lifecycle), `telemetry-cli` (single binary). Avoid empty crates until needed. Svelte/TypeScript frontend, project-owned Canvas 2D plot renderer (uPlot rejected because it needs one shared x-array; ADR-0004); static build embedded in executable. No Node or Python runtime dependency in release. Linux supports import, replay, server and analysis; Windows adds native acquisition. Adapter dependencies must not enter core.
 
 ```mermaid
 flowchart LR
@@ -22,13 +23,13 @@ flowchart LR
   B --> U
 ```
 
-## Implementation status (v0.0.1 candidate, 2026-12-09)
+## Implementation status (v0.0.2 candidate, 2026-12-10)
 
-Columns: **implemented** = code exists on `spec-001/foundation`; **tested** =
+Columns: **implemented** = code exists on `spec-002/server-dashboard`; **tested** =
 automated tests in CI on Linux and Windows unless noted; **cross-checked** =
 compared against an independent implementation or reviewed independently;
 **deferred** = explicitly not done, with the milestone it belongs to.
-Evidence: `docs/evidence/SPEC-001.md`.
+Evidence: `docs/evidence/SPEC-001.md` and `docs/evidence/SPEC-002.md`.
 
 | Area | Implemented | Tested | Cross-checked | Deferred |
 |---|---|---|---|---|
@@ -39,7 +40,9 @@ Evidence: `docs/evidence/SPEC-001.md`.
 | `telemetry-inventory`: archive/directory inventory, safe extraction | yes | unit and integration tests; owner archive (Linux, local) | no | `.rpy` files (none in the archive) |
 | `telemetry-acevo`: configuration-driven raw shared-memory recorder | contract only, **no ABI** | synthetic tests; real Windows named mapping in CI | no | the entire native AC EVO integration (SPEC-005) |
 | `telemetry-cli` (`simtel`) | yes | CLI integration tests incl. parallel processes | no | — |
-| `telemetry-analysis`, `telemetry-server`, frontend, `telemetry-windows` | **no** | — | — | SPEC-002 to SPEC-005; constraints in `docs/SPEC-002-003-CONSTRAINTS.md` |
+| `telemetry-server`: Axum/hyper HTTP + WebSocket, one shared replay hub (30/60 Hz ticks, per-client replaceable frame slot + bounded reliable queue, epochs), catalog over read-only store handles, pairing/roles/CSRF/Host-Origin policy, optional rustls TLS, embedded assets (ADR-0004, `docs/PROTOCOL-002.md`) | yes | unit tests, Rust/TS golden vectors, 17 integration tests (security, fanout and slow clients, control path, epochs, source switch under load, shutdown bound, CLI import while serving); release smoke and real-data benchmarks and 30-min soak (Linux, local) | internal review only (`docs/evidence/SPEC-002.md` §review); no independent review yet | native live source (SPEC-005); reverse-proxy deployment |
+| Frontend (`web/`): Svelte 5 + TypeScript, telemetry store with bounded rings, typed widget registry (13 widgets), layout schema/profiles/editor, Canvas plots (`docs/WIDGETS-002.md`) | yes | vitest unit tests; Playwright Chromium e2e at 800×480 to 2560×1440, DPR 1/2, touch and keyboard; WebKit smoke in CI only | no | physical tablet (SPEC-005); reference/delta widgets (SPEC-003) |
+| `telemetry-analysis`, `telemetry-windows` | **no** | — | — | SPEC-003 to SPEC-005; constraints in `docs/SPEC-002-003-CONSTRAINTS.md` |
 
 Concurrency contracts that later milestones build on: store ownership and
 locking in `docs/STORAGE.md`, replay control semantics in `docs/REPLAY.md`.
@@ -48,7 +51,7 @@ locking in `docs/STORAGE.md`, replay control semantics in `docs/REPLAY.md`.
 Source produces typed envelopes with monotonic acquisition time, source timestamp if available, sequence, channel validity, session identity and capabilities. Recorder subscribes before display decimation. Analysis consumes timestamped data without UI coupling. Bounded queues; acquisition never waits for a slow browser. Recorder overflow must emit explicit gap events and mark recording incomplete, not silently lose samples. Fanout coalesces stale display samples; reliable control/session events separate from replaceable samples. Disconnects invalidate data, reconnect sends fresh snapshot and schema. Use virtual clock for deterministic replay, no wall-clock dependencies in analysis.
 
 ## Transport
-Default bind 127.0.0.1:8080; explicit LAN opt-in and interface selection. HTTP `/api/v1/health`, `/capabilities`, `/sessions`, `/sessions/{id}/laps`, `/laps/{id}/channels`; WS `/api/v1/stream`. JSON control messages with protocol version, schema ID, sequence, session and timestamp; binary little-endian numeric frames with length, channel validity and documented schema; reject unknown versions cleanly. Specify exact layout in implementation before coding. 30/60 Hz display selectable, source rate preserved separately. Client uses bounded ring buffers and requestAnimationFrame; no unbounded DOM updates. Same origin, no permissive CORS; validate Origin and Host, require pairing/session credential for LAN access, no anonymous mutating endpoints, no internet exposure. Remote control disabled by default; local administrator config only. Plain HTTP on trusted LAN is not encrypted; document risk and optional TLS. No UPnP.
+Implemented in SPEC-002; the normative contract is `docs/PROTOCOL-002.md`, the decisions are in ADR-0004, and operation is in `docs/OPERATIONS.md`. Default bind 127.0.0.1:8080; LAN mode is an explicit opt-in with a specific interface address, pairing codes, server-side sessions in HttpOnly SameSite=Strict cookies, CSRF tokens and exact Host/Origin checks (no CORS, no forwarded-header trust, no UPnP/firewall changes). HTTP under `/api/v1/` (health, capabilities, auth, paginated sessions with channels and laps, replay state and commands, diagnostics); WebSocket `/api/v1/stream` with a JSON handshake (protocol version, 30/60 Hz, bounded channel subscription), JSON state/schema/snapshot/heartbeat messages and binary little-endian frames (48-byte header with version, type, epoch, sequence, timing; per-channel blocks of timestamped samples with validity). Display decimation happens only in the hub (timestamped min/max picks, flagged); native samples stay unchanged. Browser control is disabled unless `--browser-control` and an operator pairing. Plain HTTP on a LAN is not encrypted and warns; direct TLS (rustls) is supported. The client keeps bounded ring buffers and renders with requestAnimationFrame without per-sample DOM.
 
 ## Persistence
 SQLite WAL for catalog, schema versions, session/lap IDs, chunk index and settings; Zstd compressed immutable chunks with version, time bounds, counts, checksums and channel dictionary. Write temporary file then atomic rename and transactional index; reconcile orphans under the single-writer store lock (at open and before each import; see `docs/STORAGE.md`). Readers use read-only handles and never take the lock. Recover from truncated data without silent corruption. Retention configurable; never delete imported originals. Export portable manifest and data. Avoid storing secrets in logs. Disk full must stop recording visibly while live view remains available. Do not implement speculative custom compression before benchmark.

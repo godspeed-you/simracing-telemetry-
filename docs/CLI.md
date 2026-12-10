@@ -20,8 +20,8 @@ If stdout is closed early (e.g. `| head`), `simtel` exits quietly with 0.
 
 ## Store concurrency
 
-One store can be used by several `simtel` processes (and later the SPEC-002
-server) at the same time. See `docs/STORAGE.md` for the full semantics.
+One store can be used by several `simtel` processes and by a running
+`simtel serve` at the same time. See `docs/STORAGE.md` for the full semantics.
 
 * **Write commands** (`import`, and `doctor`, which runs recovery) take an
   exclusive lock on `<store>/store.lock` for the duration of each write
@@ -102,6 +102,7 @@ Commands:
   verify       Verify checksums of a stored session
   export       Export a stored session (manifest.json + data.stdata)
   replay       Replay a stored session through the deterministic replay engine
+  serve        Serve the dashboard and replay stream over HTTP/WebSocket (SPEC-002, replay only)
   doctor       Check environment and store health
   synth-ld     Write a deterministic SYNTHETIC LD/LDX fixture (test data, not a recording)
   raw-record   Record raw shared-memory regions (Windows; ABI unverified)
@@ -273,6 +274,62 @@ Options:
       --queue <QUEUE>            Output queue capacity (events) [default: 64]
       --json                     
   -h, --help                     Print help
+```
+
+### `simtel serve`
+
+Serves the embedded dashboard, the REST API and the WebSocket replay stream
+(SPEC-002, replay only). It opens the store read-only, so `simtel import` can
+run alongside it; the session browser picks up new sessions on refresh.
+Operating modes, pairing, TLS and limits: `docs/OPERATIONS.md`. Protocol:
+`docs/PROTOCOL-002.md`.
+
+Exit code 0 after a clean shutdown (Ctrl-C), 2 on startup errors (no store,
+refused bind, bad TLS files, unknown `--session`), 1 if the shutdown bound was
+exceeded.
+
+```text
+Serve the dashboard and replay stream over HTTP/WebSocket (SPEC-002, replay only)
+
+Usage: simtel serve [OPTIONS]
+
+Options:
+      --store <STORE>
+          Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --bind <BIND>
+          Listen address (loopback by default; non-loopback needs --lan) [default: 127.0.0.1:8080]
+      --lan
+          Explicit LAN mode: pairing required for every browser
+      --allow-wildcard-bind
+          Permit binding 0.0.0.0/:: in LAN mode (needs --allowed-host)
+      --allowed-host <ALLOWED_HOSTS>
+          Extra Host/Origin name accepted, e.g. rig.local:8080 (repeatable)
+      --browser-control
+          Allow replay control from browsers paired with the operator code
+      --tls-cert <TLS_CERT>
+          PEM certificate chain for HTTPS/WSS (with --tls-key)
+      --tls-key <TLS_KEY>
+          PEM private key for HTTPS/WSS (with --tls-cert)
+      --max-clients <MAX_CLIENTS>
+          Maximum streaming browser clients (1..=64) [default: 8]
+      --max-channels <MAX_CHANNELS>
+          Maximum channels per client subscription (1..=256) [default: 256]
+      --max-connections <MAX_CONNECTIONS>
+          Maximum concurrent HTTP connections (4..=1024) [default: 64]
+      --max-session-samples <MAX_SESSION_SAMPLES>
+          Refuse to load sessions with more samples than this [default: 200000000]
+      --session <SESSION>
+          Select this session at startup (in-process owner control)
+      --autoplay
+          Start playing the --session immediately
+      --speed <SPEED>
+          Initial replay speed (0.25, 0.5, 1, 2, 5, 10) [default: 1]
+      --threads <THREADS>
+          Async worker threads (1..=4) [default: 2]
+      --json
+          Print the startup information as one JSON line
+  -h, --help
+          Print help
 ```
 
 ### `simtel doctor`

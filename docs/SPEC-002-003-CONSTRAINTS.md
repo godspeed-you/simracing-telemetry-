@@ -1,9 +1,10 @@
 # Constraints for SPEC-002 and SPEC-003 (from SPEC-001 findings)
 
-Status: **input for later milestones, nothing here is implemented.** These
-constraints come from the owner's real MoTeC data (`docs/data/MOTEC-INVENTORY.md`)
-and from the SPEC-001 review (`docs/evidence/SPEC-001.md`). SPEC-002 and
-SPEC-003 must address each one or record an explicit decision against it.
+Status: **SPEC-002 resolution recorded below (release candidate, not
+released); SPEC-003 items open.** These constraints come from the owner's real
+MoTeC data (`docs/data/MOTEC-INVENTORY.md`) and from the SPEC-001 review
+(`docs/evidence/SPEC-001.md`). SPEC-002 and SPEC-003 must address each one or
+record an explicit decision against it.
 
 ## Data facts
 
@@ -30,3 +31,28 @@ SPEC-003 must address each one or record an explicit decision against it.
 | S5 | Stopping a replay (client disconnect, session switch, shutdown) uses `cancel()` or `shutdown()`, which work even when the queues are saturated. | CR-002 |
 | S6 | A slow or disconnected client must not stall a replay that other clients watch. Client fan-out needs its own bounded, coalescing buffer per client in front of the replay's output queue. | ARCHITECTURE.md, SPEC-002 S02 |
 | S7 | The store must be on a local file system. | `docs/STORAGE.md` |
+
+## SPEC-002 resolution (v0.0.2 candidate)
+
+Evidence: `docs/evidence/SPEC-002.md` §5. Test names refer to
+`crates/telemetry-server` (Rust) and `web/tests/e2e` (Playwright).
+
+| # | SPEC-002 handling | Evidence | Status |
+|---|---|---|---|
+| D1 | The catalog marks header-only sessions as empty ("empty (header only)"); they cannot be selected or played. | `catalog_refreshes_after_cli_import_and_empty_session_is_not_playable`; e2e `empty sessions are listed as empty and cannot be selected` | addressed |
+| D2 | Records stay independent. The catalog flags a *possible* overlap when sessions share car and lap-0 boundaries and names the rule; nothing is merged, deleted, summed or ranked. Robust deduplication and owner override: SPEC-003. | `catalog.rs` `mark_overlaps`; e2e catalog rendering test | addressed for SPEC-002; dedup deferred to SPEC-003 |
+| D3 | Every channel keeps its native timestamps on the wire and in the browser ring. Widgets show the nominal rate and cadence kind. Plots state that lines join samples; G-G pairs samples within a documented tolerance (default 25 ms) without interpolation. No stored data is resampled. | `stream_handshake_and_native_samples_unchanged`; `docs/WIDGETS-002.md`; e2e `invalid (NaN) is distinct from a valid zero …` | addressed |
+| D4 | 30/60 Hz is a fan-out cadence only. Decimation happens per client in the hub, keeps real min/max samples and every invalid/gap marker, and is flagged in the frame. Store, replay and native timestamps are unchanged. | `decimation_keeps_extremes_markers_and_order`, `decimation_never_bridges_markers`, `ten_x_replay_is_decimated_with_real_samples_and_counts` | addressed |
+| D5 | No distance or position view exists. The delta widget is a disabled placeholder ("unavailable … arrive with SPEC-003"). | e2e preset/evidence screenshots | addressed (no position claims) |
+| D6 | Lap intervals are shown as "intervals · uncertain" in the catalog and "Uncertain" in the timeline. There are no PB candidates or lap comparison. | `SessionCatalog.svelte`, `SessionTimeline.svelte`; real-data e2e | addressed |
+| D7 | `LAP_BEACON` is not used by the server or dashboard. | code search | deferred to SPEC-003 (unchanged) |
+| D8 | No integrated distance is computed. | code search | deferred to SPEC-003 (unchanged) |
+| D9 | Replay only. The UI shows a REPLAY badge with "stored MoTeC replay (not a live simulator)"; no native channels are invented. | release notes; e2e screenshots | addressed |
+| S1 | The server opens the store with `Store::open_read_only` for catalog and replay and never takes the writer lock. | `catalog.rs`; `catalog_refreshes_after_cli_import_and_empty_session_is_not_playable`; soak CLI import while serving | addressed |
+| S2 | The server never imports (no browser import). CLI imports run concurrently. | as S1 | addressed (not applicable to the server) |
+| S3 | Not applicable: the server holds no read-write handle. Stale import leftovers are recovered by the next CLI import, as in SPEC-001. | as S1 | not applicable |
+| S4 | Browser commands go through `ReplayController::try_send`. `ControlError::Full` becomes a `busy` rejection (HTTP 429) the client can retry. Seeks are not coalesced. | `replay_controls_epochs_and_staleness`, `source_switch_and_shutdown_under_load_with_stuck_clients` | addressed |
+| S5 | Stop, session switch and server shutdown use `cancel()`/`shutdown()`. Shutdown with saturated client queues finishes in under 5 s. | `shutdown_with_clients_is_bounded`, `source_switch_and_shutdown_under_load_with_stuck_clients` | addressed |
+| S6 | Each client has a replaceable frame slot (2) and a bounded reliable queue (32). A client that overflows the reliable queue is closed (4408) and must resync. Other clients keep their cadence. | `fanout_slow_client_does_not_stall_healthy_clients`; bench and soak slow client | addressed |
+| S7 | Documented in `docs/OPERATIONS.md` §5 and `docs/STORAGE.md`. | docs | addressed (documented) |
+
