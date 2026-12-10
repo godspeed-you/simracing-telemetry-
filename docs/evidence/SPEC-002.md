@@ -1,6 +1,6 @@
-# SPEC-002 evidence — telemetry server and configurable dashboard (v0.0.2 candidate)
+# SPEC-002 evidence — telemetry server and configurable dashboard (v0.0.2)
 
-Status: **release candidate after the independent acceptance review follow-up (CR-004 – CR-011, §12), for independent follow-up review.** Not merged, tagged or released.
+Status: **accepted.** The independent follow-up review accepted CR-004 – CR-011 (§12), including the closed-writer fix and the Windows closing handshake. The owner approved candidate `7293d62` (CI run 48592078011, all jobs passed) for publication as the replay-only pre-release v0.0.2. Release facts (merge, tag, assets) are recorded in `STATE.md` and `HISTORY.md`.
 
 Branch: `spec-002/server-dashboard`. Baseline: v0.0.1 release, tag `v0.0.1` = `main` (merge `fb5db5d`). Candidate commit and CI run: see §10.
 
@@ -317,7 +317,7 @@ Workflow `.github/workflows/ci.yml` on every push to `spec-*/**`:
 | 48519348144 | `a8387bf` | linux, windows, web, cargo-deny, e2e (Chromium + WebKit smoke) pass. In package (Linux, Windows), the release build and release smoke pass, but packaging **failed** because `docs/releases/v0.0.2.md` was not committed yet |
 | 48530235877 | `897f463` | all jobs pass, including package (Linux, Windows). This is the candidate of the independent acceptance review |
 | 48575649207 | `9a190c3` | first follow-up push: linux, web, e2e, cargo-deny pass; windows **failed** in `logout_and_shutdown_under_incoming_flood` (4401 Close frame lost) and `incoming_floods_are_bounded_and_fair` (healthy client not read); package skipped. Fixed, §12.6 |
-| follow-up | candidate head | reported in the handoff with the commit SHA (this file is not amended just to record its own run) |
+| 48592078011 | `7293d62` | all jobs pass, including windows (closing handshake, §12.6) and package (Linux, Windows). This is the candidate approved by the owner for v0.0.2 |
 
 The `package` job uploads build artifacts only. Nothing is published, tagged
 or released by CI.

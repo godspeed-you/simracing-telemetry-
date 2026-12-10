@@ -1,7 +1,7 @@
 # Constraints for SPEC-002 and SPEC-003 (from SPEC-001 findings)
 
-Status: **SPEC-002 resolution recorded below (release candidate, not
-released); SPEC-003 items open.** These constraints come from the owner's real
+Status: **SPEC-002 resolution recorded below (v0.0.2); SPEC-003 items
+open.** These constraints come from the owner's real
 MoTeC data (`docs/data/MOTEC-INVENTORY.md`) and from the SPEC-001 review
 (`docs/evidence/SPEC-001.md`). SPEC-002 and SPEC-003 must address each one or
 record an explicit decision against it.
@@ -32,7 +32,7 @@ record an explicit decision against it.
 | S6 | A slow or disconnected client must not stall a replay that other clients watch. Client fan-out needs its own bounded, coalescing buffer per client in front of the replay's output queue. | ARCHITECTURE.md, SPEC-002 S02 |
 | S7 | The store must be on a local file system. | `docs/STORAGE.md` |
 
-## SPEC-002 resolution (v0.0.2 candidate)
+## SPEC-002 resolution (v0.0.2)
 
 Evidence: `docs/evidence/SPEC-002.md` §5. Test names refer to
 `crates/telemetry-server` (Rust) and `web/tests/e2e` (Playwright).

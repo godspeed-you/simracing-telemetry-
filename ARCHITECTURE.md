@@ -1,6 +1,6 @@
 # Architecture
 Status: proposed target architecture; ADRs record rationale. The v0.0.1
-release (SPEC-001, replay-only) and the v0.0.2 candidate (SPEC-002,
+release (SPEC-001, replay-only) and the v0.0.2 release (SPEC-002,
 replay-only server and dashboard) implement the parts listed under
 "Implementation status" below. Everything else in this document is still
 design, not implementation.
@@ -23,9 +23,9 @@ flowchart LR
   B --> U
 ```
 
-## Implementation status (v0.0.2 candidate, 2026-12-10)
+## Implementation status (v0.0.2, 2026-12-10)
 
-Columns: **implemented** = code exists on `spec-002/server-dashboard`; **tested** =
+Columns: **implemented** = code exists on `main` (v0.0.2); **tested** =
 automated tests in CI on Linux and Windows unless noted; **cross-checked** =
 compared against an independent implementation or reviewed independently;
 **deferred** = explicitly not done, with the milestone it belongs to.
