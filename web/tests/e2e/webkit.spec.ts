@@ -1,0 +1,16 @@
+// WebKit smoke (S03): load, stream, render Drive without console errors.
+import { test, expect } from '@playwright/test';
+import { guard, sessions, startServer, waitLifecycle, waitLive, widgetBoxes, assertNoOverlap, shot } from './helpers';
+
+test('WebKit renders Drive and streams', async ({ page }) => {
+  const srv = await startServer({ session: sessions().dash, autoplay: true });
+  const check = guard(page, srv.url.slice(0, -1));
+  await page.goto(srv.url);
+  await waitLive(page);
+  await waitLifecycle(page, /playing/);
+  await expect(page.locator('[data-widget=drive-speed] .num')).not.toHaveText('—');
+  assertNoOverlap(await widgetBoxes(page));
+  await shot(page, 'drive');
+  check();
+  await srv.stop();
+});
