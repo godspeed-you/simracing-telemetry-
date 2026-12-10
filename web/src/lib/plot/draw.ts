@@ -3,7 +3,7 @@
 // visual interpolation), break at gaps/invalid samples, and discrete
 // channels are drawn as steps. Nothing is extrapolated.
 
-import { V_GAP, V_VALID } from '../protocol/frame';
+import { V_GAP, V_STALE, V_VALID } from '../protocol/frame';
 import type { Ring } from '../stream/ring';
 
 export const MAX_DPR = 2;
@@ -67,7 +67,7 @@ export function yRange(series: Series[], t0: number, t1: number): [number, numbe
     for (let i = Math.max(0, r.lowerBound(t0) - 1); i < n; i++) {
       const t = r.tAt(i);
       if (t > t1) break;
-      if (r.qAt(i) !== V_VALID) continue;
+      if (r.qAt(i) !== V_VALID && r.qAt(i) !== V_STALE) continue;
       const v = s.conv(r.vAt(i));
       if (!Number.isFinite(v)) continue;
       if (v < lo) lo = v;
@@ -133,7 +133,7 @@ export function drawSeries(c: Canvas2D, r: Rect, s: Series, t0: number, t1: numb
   let pen = false;
   let lastY = 0;
   let drawn = 0;
-  const marks: { x: number; kind: number }[] = [];
+  const marks: { x: number; y: number; kind: number }[] = [];
   for (let i = Math.max(0, ring.lowerBound(t0) - 1); i < n; i++) {
     const t = ring.tAt(i);
     if (t > t1) {
@@ -149,8 +149,14 @@ export function drawSeries(c: Canvas2D, r: Rect, s: Series, t0: number, t1: numb
     }
     const q = ring.qAt(i);
     if (q !== V_VALID) {
+      // Gap, invalid and source-marked stale samples all break the line;
+      // a stale sample keeps its (finite) value as a hollow marker, distinct
+      // from the invalid tick, so stale and invalid never look alike.
       pen = false;
-      if (t >= t0) marks.push({ x: X(t), kind: q });
+      if (t >= t0) {
+        const v = q === V_STALE ? s.conv(ring.vAt(i)) : NaN;
+        marks.push({ x: X(t), y: Number.isFinite(v) ? Y(v) : NaN, kind: q });
+      }
       continue;
     }
     const v = s.conv(ring.vAt(i));
@@ -172,7 +178,7 @@ export function drawSeries(c: Canvas2D, r: Rect, s: Series, t0: number, t1: numb
   }
   ctx.stroke();
   ctx.setLineDash([]);
-  // Gap (dashed full-height) and invalid (bottom tick) markers.
+  // Gap (dashed full-height), invalid (bottom tick) and stale (hollow square) markers.
   for (const m of marks) {
     if (m.kind === V_GAP) {
       ctx.strokeStyle = th.gap;
@@ -182,6 +188,11 @@ export function drawSeries(c: Canvas2D, r: Rect, s: Series, t0: number, t1: numb
       ctx.lineTo(m.x, r.y + r.h);
       ctx.stroke();
       ctx.setLineDash([]);
+    } else if (m.kind === V_STALE) {
+      if (!Number.isFinite(m.y)) continue;
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(m.x - 2.5, m.y - 2.5, 5, 5);
     } else {
       ctx.fillStyle = th.invalid;
       ctx.fillRect(m.x - 1, r.y + r.h - 6, 2, 6);

@@ -121,6 +121,11 @@ test.describe('local mode with browser control', () => {
     await expect(item.getByText('empty (header only)')).toBeVisible();
     await expect(item.getByText('possible overlap')).toBeVisible();
     await expect(item.getByRole('button', { name: /Select session/ })).toBeDisabled();
+    // Escape closes the drawer; the toggle reopens it.
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('complementary', { name: 'Sessions drawer' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Sessions' }).click();
+    await expect(page.getByRole('complementary', { name: 'Sessions drawer' })).toBeVisible();
   });
 });
 

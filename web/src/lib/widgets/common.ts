@@ -33,7 +33,7 @@ export function cfgOptNum(c: Config, k: string): number | null {
 /** Read one channel for display; call inside a $derived that reads app.tel.tick. */
 export function read(app: AppCtx, id: string, unitId: string, decimals: number): Reading {
   const ch = id ? app.tel.byId.get(id) : undefined;
-  const latest = ch ? app.tel.latest.get(ch.index) : undefined;
+  const latest = ch ? app.view.latest(app.tel, ch.index) : undefined;
   const state = valueState(ch, latest, app.stateInputs());
   const conv = converter(ch, unitId);
   const display = conv.f(state.value);

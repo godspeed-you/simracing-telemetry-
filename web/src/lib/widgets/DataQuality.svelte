@@ -14,7 +14,7 @@
     const chans = want.length ? want.map((id) => tel.byId.get(id)).filter((c) => !!c) : schema.subscribed.map((i) => schema.channels[i]).filter((c) => !!c);
     return chans.slice(0, 64).map((c) => {
       const n = tel.counts.get(c.index);
-      const l = tel.latest.get(c.index);
+      const l = app.view.latest(tel, c.index);
       return {
         c,
         obs: tel.observedHz.get(c.index),

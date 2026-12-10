@@ -35,6 +35,8 @@ export interface ServerOpts {
   speed?: number;
   port?: number;
   maxClients?: number;
+  /** Store directory override (private real-data runs only). */
+  store?: string;
 }
 
 export interface Server {
@@ -47,9 +49,9 @@ export interface Server {
 }
 
 export async function startServer(o: ServerOpts = {}): Promise<Server> {
-  const f = fixture();
+  const store = o.store ?? fixture().store;
   const port = o.port ?? 0;
-  const args = ['serve', '--store', f.store, '--json'];
+  const args = ['serve', '--store', store, '--json'];
   if (o.lan) args.push('--lan', '--bind', `0.0.0.0:${port}`, '--allow-wildcard-bind', '--allowed-host', '127.0.0.1');
   else args.push('--bind', `127.0.0.1:${port}`);
   if (o.control) args.push('--browser-control');

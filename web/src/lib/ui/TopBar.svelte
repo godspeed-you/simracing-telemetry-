@@ -13,6 +13,9 @@
   const quality = $derived.by(() => {
     void tel.tick;
     if (!tel.schema) return { cls: 'idle', text: 'no data' };
+    // Never report "data ok" without a live link: values are not current.
+    if (tel.conn === 'stale') return { cls: 'warn', text: 'data stale' };
+    if (tel.conn !== 'live') return { cls: 'idle', text: 'no current data' };
     if (tel.stats.seqGaps > 0) return { cls: 'warn', text: `frames dropped (${tel.stats.seqGaps})` };
     if (tel.stats.decimatedBlocks > 0) return { cls: 'info', text: 'coalesced' };
     return { cls: 'ok', text: 'data ok' };

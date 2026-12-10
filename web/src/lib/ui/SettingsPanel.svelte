@@ -125,6 +125,7 @@
     <input type="file" accept="application/json,.json" onchange={onFile} aria-label="Choose layout file" />
     <textarea rows="4" bind:value={importText} aria-label="Layout JSON to import" maxlength={MAX_PROFILE_BYTES + 1024}></textarea>
     <button class="btn small" disabled={!importText} onclick={() => act(() => { app.profiles.importText(importText); importText = ''; }, 'Imported as a new layout.')}>Import as new layout</button>
+    {#if !app.profiles.persistent}<p class="lmeta warn-text" role="alert">Browser storage is unavailable (private mode or blocked): layout changes last only until this tab is closed.</p>{/if}
     <p class="lmeta">Layouts are stored only in this browser for this address ({location.host}); they are not synced to other devices and are lost if browser data is cleared.</p>
   </section>
 </aside>

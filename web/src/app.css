@@ -1118,3 +1118,4 @@ legend {
     animation: none !important;
   }
 }
+.warn-text { color: var(--warn); }

@@ -150,9 +150,25 @@ export class Telemetry {
     if (same && (rate === undefined || rate === this.rate)) return;
     this.wanted = [...channels];
     if (rate !== undefined) this.rate = rate;
-    if (this.ws?.readyState === WebSocket.OPEN && this.welcome) {
-      this.ws.send(JSON.stringify({ type: 'subscribe', channels: this.wanted, rate_hz: this.rate }));
-    }
+    // Before `welcome` the change is sent when the handshake completes.
+    if (this.ws?.readyState === WebSocket.OPEN && this.welcome) this.sendSubscription();
+  }
+
+  /** What the server currently has for this socket (hello or last subscribe). */
+  private sent: { channels: string[]; rate: number } | null = null;
+
+  /** The wanted channels, cut to the server's advertised per-client limit. */
+  private capped(): string[] {
+    const max = this.welcome?.limits?.max_channels ?? 256;
+    return this.wanted.slice(0, max);
+  }
+
+  private sendSubscription(): void {
+    const channels = this.capped();
+    const cur = this.sent;
+    if (cur && cur.rate === this.rate && cur.channels.length === channels.length && cur.channels.every((c, i) => c === channels[i])) return;
+    this.sent = { channels, rate: this.rate };
+    this.ws?.send(JSON.stringify({ type: 'subscribe', channels, rate_hz: this.rate }));
   }
 
   get rateHz(): number {
@@ -202,7 +218,8 @@ export class Telemetry {
     this.ws = ws;
     this.lastSeq = null;
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'hello', protocols: [1], rate_hz: this.rate, channels: this.wanted }));
+      this.sent = { channels: this.capped(), rate: this.rate };
+      ws.send(JSON.stringify({ type: 'hello', protocols: [1], rate_hz: this.sent.rate, channels: this.sent.channels }));
       this.lastMsg = performance.now();
     };
     ws.onmessage = (ev) => {
@@ -215,6 +232,7 @@ export class Telemetry {
       if (this.ws !== ws) return;
       this.ws = null;
       this.welcome = null;
+      this.sent = null;
       this.clearHistory();
       if (ev.code === 4401 || ev.code === 4403) {
         this.conn = 'failed';
@@ -224,6 +242,12 @@ export class Telemetry {
       if (ev.code === 4406) {
         this.conn = 'failed';
         this.connError = 'protocol';
+        return;
+      }
+      if (ev.code === 4400) {
+        // The server rejected one of our messages: retrying would repeat it.
+        this.conn = 'failed';
+        this.connError = 'rejected';
         return;
       }
       if (ev.code === 4429) this.connError = 'too_many_clients';
@@ -279,6 +303,9 @@ export class Telemetry {
         this.connError = null;
         this.conn = 'live';
         this.stats.buildMismatch = typeof __SIMTEL_BUILD_ID__ === 'string' && m.build_id !== __SIMTEL_BUILD_ID__ && m.build_id !== 'no-web';
+        // A subscription change made during the handshake (or a list over
+        // the server limit) is applied now.
+        this.sendSubscription();
         this.ping();
         break;
       case 'state':
@@ -355,6 +382,12 @@ export class Telemetry {
 
   private onBinary(buf: ArrayBuffer): void {
     const n = this.schema?.channels.length ?? 0;
+    // Drop frames of another epoch before the strict decode, which checks
+    // channel indices against the *current* schema.
+    if (buf.byteLength >= 12 && new DataView(buf).getUint32(8, true) !== this.epoch) {
+      this.stats.framesObsolete++;
+      return;
+    }
     let f: Frame;
     try {
       f = decodeFrame(buf, n);
@@ -371,7 +404,7 @@ export class Telemetry {
     if (this.lastSeq !== null && f.seq > this.lastSeq + 1n) {
       // Frames were replaced in our server slot: display data lost.
       this.stats.seqGaps += Number(f.seq - this.lastSeq - 1n);
-      for (const r of this.rings.values()) r.gap(r.last());
+      for (const r of this.rings.values()) if (r.length) r.gap(r.last());
     }
     this.lastSeq = f.seq;
     this.stats.framesRx++;

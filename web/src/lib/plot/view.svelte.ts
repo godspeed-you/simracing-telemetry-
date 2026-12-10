@@ -4,7 +4,7 @@
 // viewers (F211).
 
 import type { Ring } from '../stream/ring';
-import type { Telemetry } from '../stream/telemetry.svelte';
+import type { Latest, Telemetry } from '../stream/telemetry.svelte';
 
 export const MIN_SPAN_NS = 500_000_000;
 export const MAX_SPAN_NS = 60_000_000_000;
@@ -24,12 +24,16 @@ export class ViewState {
   panEndNs = $state<number | null>(null);
   cursor = $state<Cursor | null>(null);
   private snapshot: Map<number, Ring> | null = null;
+  private frozenLatest: Map<number, Latest> | null = null;
 
   freeze(tel: Telemetry): void {
     if (this.frozen) return;
     const snap = new Map<number, Ring>();
     for (const [ch, r] of tel.rings) snap.set(ch, r.clone());
     this.snapshot = snap;
+    // Numbers must freeze with the plots: a live value labelled "frozen"
+    // would present a new measurement as held.
+    this.frozenLatest = new Map(tel.latest);
     this.frozenAt = tel.positionNs;
     this.panEndNs = null;
     this.frozen = true;
@@ -37,6 +41,7 @@ export class ViewState {
 
   unfreeze(): void {
     this.snapshot = null;
+    this.frozenLatest = null;
     this.frozen = false;
     this.panEndNs = null;
   }
@@ -46,6 +51,11 @@ export class ViewState {
     this.unfreeze();
     this.spanNs = null;
     this.cursor = null;
+  }
+
+  /** Latest sample of a channel: the freeze-time value while frozen. */
+  latest(tel: Telemetry, ch: number): Latest | undefined {
+    return this.frozenLatest ? this.frozenLatest.get(ch) : tel.latest.get(ch);
   }
 
   ring(tel: Telemetry, ch: number): Ring | undefined {

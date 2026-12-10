@@ -69,7 +69,10 @@
     };
     const onResize = () => app.onResize();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') app.view.clearTransient();
+      if (e.key !== 'Escape') return;
+      app.view.clearTransient();
+      // Escape also closes the sessions/settings drawer and the pairing dialog.
+      if (app.drawer !== 'none') app.drawer = 'none';
     };
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('resize', onResize);
@@ -99,6 +102,7 @@
       <div class="banner bad" role="alert">
         {#if app.tel.connError === 'auth'}Your session is no longer valid. <button class="btn small" onclick={async () => { await app.refreshAuth(); if (!app.needsPairing) app.startStream(); }}>Re-check</button>
         {:else if app.tel.connError === 'protocol'}This page is incompatible with the server version. <button class="btn small" onclick={() => location.reload()}>Reload</button>
+        {:else if app.tel.connError === 'rejected'}The server rejected this layout's channel subscription (too many or invalid channels). Edit the layout, then <button class="btn small" onclick={() => app.tel.retry()}>Retry</button>
         {:else}Connection failed. <button class="btn small" onclick={() => app.tel.retry()}>Retry</button>{/if}
       </div>
     {:else if app.tel.conn === 'disconnected'}

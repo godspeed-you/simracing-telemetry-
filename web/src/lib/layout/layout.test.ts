@@ -17,7 +17,7 @@ import {
   type Variant,
 } from './schema';
 import { presets } from './presets';
-import { Profiles, STORE_KEY, RECOVERY_KEY, ACTIVE_KEY, type KV } from './profiles.svelte';
+import { Profiles, STORE_KEY, RECOVERY_KEY, ACTIVE_KEY, validateStoredProfile, type KV } from './profiles.svelte';
 import { Editor, UNDO_LIMIT } from './editor.svelte';
 import { REGISTRY, WIDGET_TYPES, capability, layoutChannels, minHeight, validateConfig } from '../widgets/registry';
 
@@ -39,6 +39,9 @@ const drive = () => presets().find((p) => p.id === 'preset-drive')!;
 describe('presets', () => {
   it('validate against the same schema as user profiles', () => {
     for (const p of presets()) expect(() => validateProfile(p)).not.toThrow();
+  });
+  it('pass the full stored-profile validation (typed configs)', () => {
+    for (const p of presets()) expect(() => validateStoredProfile(structuredClone(p))).not.toThrow();
   });
   it('only use registry widgets with valid default configs and sizes', () => {
     for (const p of presets()) {
@@ -254,6 +257,40 @@ describe('profiles persistence', () => {
     evil.profile.variants.wide.widgets[0].config = {};
     evil.profile.variants.wide.widgets[0].x = 11;
     expect(() => p.importText(JSON.stringify(evil))).toThrow();
+  });
+  it('import and load apply typed widget config validation (review finding)', () => {
+    const store = kv();
+    const p = new Profiles(store);
+    const doc = JSON.parse(p.exportText('preset-drive'));
+    const rpm = doc.profile.variants.wide.widgets.find((w: { type: string }) => w.type === 'rpm');
+    rpm.config.segments = 1e8;
+    expect(() => p.importText(JSON.stringify(doc))).toThrow(/segments/);
+    rpm.config.segments = 20;
+    const num = doc.profile.variants.wide.widgets.find((w: { type: string }) => w.type === 'value.numeric');
+    num.config.channel = 'x'.repeat(200);
+    expect(() => p.importText(JSON.stringify(doc))).toThrow(/channel/);
+    num.config.channel = 'motec.SPEED';
+    num.config.extra = 'dropped';
+    const ok = p.importText(JSON.stringify(doc));
+    const w = ok.variants.wide!.widgets.find((x) => x.type === 'value.numeric')!;
+    expect(w.config.extra).toBeUndefined();
+    // A stored profile with a bad config is skipped on load and kept for recovery.
+    const saved = JSON.parse(store.getItem(STORE_KEY)!);
+    saved.profiles[0].variants.wide.widgets.find((x: { type: string }) => x.type === 'rpm').config.segments = 1e8;
+    store.setItem(STORE_KEY, JSON.stringify(saved));
+    const again = new Profiles(store);
+    expect(again.user).toHaveLength(0);
+    expect(again.issues[0]!.code).toBe('invalid_config');
+    expect(again.recoveryText()).toContain('1' + '00000000');
+  });
+  it('keeps every skipped document for recovery, bounded', () => {
+    const store = kv();
+    store.setItem(RECOVERY_KEY, 'older unreadable data');
+    store.setItem(STORE_KEY, JSON.stringify({ schema: 1, profiles: [{ id: 'bad' }] }));
+    const p = new Profiles(store);
+    expect(p.issues).toHaveLength(1);
+    expect(p.recoveryText()).toContain('older unreadable data');
+    expect(p.recoveryText()).toContain('"bad"');
   });
 });
 

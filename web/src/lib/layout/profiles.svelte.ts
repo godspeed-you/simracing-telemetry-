@@ -6,6 +6,7 @@
 // unreadable text is kept under a recovery key for export/reset.
 
 import { presets, DEFAULT_PROFILE } from './presets';
+import { defOf, validateConfig } from '../widgets/registry';
 import {
   LAYOUT_SCHEMA,
   LayoutError,
@@ -35,16 +36,42 @@ function memoryKV(): KV {
   return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
 }
 
-function defaultKV(): KV {
+/** Browser localStorage if usable; otherwise an in-memory store (not persistent). */
+function defaultKV(): { kv: KV; persistent: boolean } {
   try {
     const ls = globalThis.localStorage;
     const probe = '__simtel_probe__';
     ls.setItem(probe, '1');
     ls.removeItem(probe);
-    return ls;
+    return { kv: ls, persistent: true };
   } catch {
-    return memoryKV();
+    return { kv: memoryKV(), persistent: false };
   }
+}
+
+/**
+ * Full validation of a stored or imported profile: the layout schema plus
+ * each known widget's typed config (registry `validateConfig`), so a shared
+ * layout cannot carry out-of-range values (e.g. an RPM bar with 1e8
+ * segments) into the renderer. Unknown widget types keep their config
+ * untouched and render as an unsupported tile. Configs are normalized.
+ */
+export function validateStoredProfile(v: unknown): Profile {
+  const p = validateProfile(v);
+  for (const variant of Object.values(p.variants)) {
+    if (!variant) continue;
+    for (const w of variant.widgets) {
+      const def = defOf(w);
+      if (!def) continue;
+      const { config, issues } = validateConfig(def, w.config);
+      if (issues.length) {
+        const i = issues[0]!;
+        throw new LayoutError('invalid_config', `widget ${w.id} (${w.type}): ${i.key}: ${i.message}`);
+      }
+      w.config = config;
+    }
+  }
+  return p;
 }
 
 export interface LoadIssue {
@@ -57,10 +84,19 @@ export class Profiles {
   user = $state<Profile[]>([]);
   activeId = $state<string>(DEFAULT_PROFILE);
   issues = $state<LoadIssue[]>([]);
-  persistent = $state(true);
+  /** False when browser storage is unavailable: layouts last only for this tab. */
+  readonly persistent: boolean;
+  private readonly kv: KV;
 
-  constructor(private readonly kv: KV = defaultKV()) {
-    this.persistent = kv !== undefined;
+  constructor(kv?: KV) {
+    if (kv) {
+      this.kv = kv;
+      this.persistent = true;
+    } else {
+      const d = defaultKV();
+      this.kv = d.kv;
+      this.persistent = d.persistent;
+    }
     this.load();
   }
 
@@ -92,7 +128,7 @@ export class Profiles {
         const ids = new Set(this.builtins.map((b) => b.id));
         for (const p of d.profiles.slice(0, MAX_PROFILES)) {
           try {
-            const v = validateProfile(p);
+            const v = validateStoredProfile(p);
             if (ids.has(v.id)) throw new LayoutError('duplicate_id', `duplicate profile id ${v.id}`);
             ids.add(v.id);
             user.push({ ...v, builtin: false });
@@ -104,7 +140,9 @@ export class Profiles {
         issues.push({ code: (e as LayoutError).code ?? 'corrupt', message: `Saved profiles could not be read (${(e as Error).message}). Built-in presets are used; the unreadable data is kept for recovery.` });
         this.keepRecovery(raw);
       }
-      if (issues.length && !this.kv.getItem(RECOVERY_KEY)) this.keepRecovery(raw);
+      // Skipped profiles would be dropped by the next save: keep the raw
+      // document for recovery (appended to an older recovery copy, if any).
+      if (issues.length) this.keepRecovery(raw);
     }
     this.user = user;
     this.issues = issues;
@@ -114,7 +152,16 @@ export class Profiles {
 
   private keepRecovery(raw: string): void {
     try {
-      this.kv.setItem(RECOVERY_KEY, raw.slice(0, MAX_TOTAL_BYTES));
+      const old = this.kv.getItem(RECOVERY_KEY);
+      let text = raw;
+      if (old && old !== raw && !old.includes(raw)) {
+        // Keep both, newest last; bounded by dropping the oldest text.
+        text = `${old}\n\n----- newer unreadable layout data -----\n${raw}`;
+        if (text.length > MAX_TOTAL_BYTES) text = text.slice(text.length - MAX_TOTAL_BYTES);
+      } else if (old) {
+        return;
+      }
+      this.kv.setItem(RECOVERY_KEY, text.slice(0, MAX_TOTAL_BYTES));
     } catch {
       /* recovery copy is best-effort */
     }
@@ -134,7 +181,7 @@ export class Profiles {
     if (next.length > MAX_PROFILES) throw new LayoutError('too_many_profiles', `at most ${MAX_PROFILES} profiles`);
     const ids = new Set<string>(this.builtins.map((b) => b.id));
     const clean = next.map((p) => {
-      const v = validateProfile({ ...p, builtin: false });
+      const v = validateStoredProfile({ ...p, builtin: false });
       if (ids.has(v.id)) throw new LayoutError('duplicate_id', 'duplicate profile id');
       ids.add(v.id);
       return v;
@@ -231,7 +278,7 @@ export class Profiles {
     const d = doc as { format?: unknown; schema?: unknown; profile?: unknown };
     if (d.format !== EXPORT_FORMAT) throw new LayoutError('invalid_document', 'not a simtel layout export');
     if (d.schema !== LAYOUT_SCHEMA) throw new LayoutError('unsupported_schema', `layout schema ${String(d.schema)} is not supported`);
-    const v = validateProfile(d.profile);
+    const v = validateStoredProfile(d.profile);
     return this.save({ ...v, id: newId('p'), name: this.uniqueName(v.name), builtin: false });
   }
 }

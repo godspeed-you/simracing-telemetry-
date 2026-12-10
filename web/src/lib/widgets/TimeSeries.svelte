@@ -81,7 +81,7 @@
         text = s ? formatNumber(l.conv(s.v), 2) : '—';
         note = s ? '' : 'no sample at cursor';
       } else {
-        const st = valueState(l.ch, tel.latest.get(l.ch.index), si);
+        const st = valueState(l.ch, view.latest(tel, l.ch.index), si);
         text = ['valid', 'held', 'stale'].includes(st.kind) ? formatNumber(l.conv(st.value), 2) : '—';
         note = st.kind === 'valid' ? '' : st.label;
       }
@@ -232,7 +232,7 @@
               <span class="lname">{l.ch?.name ?? l.id}</span>
               <span class="lval tabular">{l.text}</span>
               <span class="lunit">{l.unit}</span>
-              {#if l.ch}<span class="lmeta">{l.ch.nominal_hz ? `${l.ch.nominal_hz} Hz` : l.ch.cadence} · {l.ch.provenance}{l.step ? ' · step' : ''}{l.envelope ? ' · min/max envelope' : ''}</span>{/if}
+              {#if l.ch}<span class="lmeta">{l.ch.nominal_hz ? `${l.ch.nominal_hz} Hz` : l.ch.cadence} · {l.ch.provenance}{l.step ? ' · step' : ' · lines join samples'}{l.envelope ? ' · min/max envelope' : ''}</span>{/if}
               {#if l.note}<span class="badge">{l.note}</span>{/if}
             </li>
           {/each}
