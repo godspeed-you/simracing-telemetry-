@@ -288,6 +288,14 @@ Exit code 0 after a clean shutdown (Ctrl-C), 2 on startup errors (no store,
 refused bind, bad TLS files, unknown `--session`), 1 if the shutdown bound was
 exceeded.
 
+`--lan` accepts private LAN addresses (RFC 1918 IPv4, IPv6 `fc00::/7`).
+Public, CGNAT (100.64/10) and link-local addresses additionally need
+`--allow-non-private-bind`; multicast, broadcast, documentation, reserved and
+IPv4-mapped IPv6 addresses are always refused (`docs/OPERATIONS.md` §2). The
+check runs before the store is opened or a socket is bound. It is not a
+firewall: a private address can still be reachable from other networks, so
+restrict the port with the host firewall where that matters.
+
 ```text
 Serve the dashboard and replay stream over HTTP/WebSocket (SPEC-002, replay only)
 
@@ -297,11 +305,13 @@ Options:
       --store <STORE>
           Store directory [env: SIMTEL_STORE; default: platform data dir]
       --bind <BIND>
-          Listen address (loopback by default; non-loopback needs --lan) [default: 127.0.0.1:8080]
+          Listen address (loopback by default; a private LAN address needs --lan) [default: 127.0.0.1:8080]
       --lan
           Explicit LAN mode: pairing required for every browser
       --allow-wildcard-bind
           Permit binding 0.0.0.0/:: in LAN mode (needs --allowed-host)
+      --allow-non-private-bind
+          Permit a LAN-mode bind to a public, CGNAT or link-local address
       --allowed-host <ALLOWED_HOSTS>
           Extra Host/Origin name accepted, e.g. rig.local:8080 (repeatable)
       --browser-control

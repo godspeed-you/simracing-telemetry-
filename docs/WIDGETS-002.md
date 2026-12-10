@@ -136,7 +136,7 @@ Widget text is always rendered as text. No configuration value can inject HTML, 
 ## 5. Layout schema and profiles (`layout/`)
 
 **Schema v1.** A profile is `{schema: 1, id, name, builtin, variants}`. `variants` holds a `wide` and a `compact` variant, and optionally a `portrait` variant.
-- Each variant is `{mode: fit|scroll, rows, widgets[]}`.
+- Each variant is `{mode: fit|scroll, rows, widgets[], sidebar?}`.
 - Each widget instance is `{id, type, version, x, y, w, h, config}` on a 12-column grid.
 
 **Limits:**
@@ -155,6 +155,16 @@ If there is no portrait variant, the compact variant is reflowed into a single c
 
 **Fit mode** divides the available height by `rows`. If a row would be shorter than 8 px, the grid falls back to scrolling.
 
+**Sidebar (CR-006).** A variant may name its leftmost 1–6 columns as a collapsible `sidebar`. Every widget lies fully inside or fully outside it; validation, drag, keyboard moves (which jump across the edge) and “add widget” all keep that rule.
+- **Wide screens.** The top bar's **Sidebar** button (keyboard and touch; `aria-expanded`) collapses the sidebar. Its widgets are removed and the remaining widgets use the full width on a grid of `12 − sidebar` columns, with no empty column. The other widgets stay mounted (keyed by id), so plot history, zoom, cursor, freeze and the session selection are unchanged.
+- **Compact and portrait screens.** The remaining widgets always use the full width, and the button opens the sidebar widgets in a drawer. The drawer closes with **Close**, Escape, or when the window grows to wide.
+- **Collapsed state.** Kept per profile in `simtel.prefs.v1` (`collapsedSidebars`, at most 50 IDs). It is never stored in the profile, so a view preference cannot change a layout.
+- **Editing.** The editor always shows the full layout including the sidebar. The editor's **Sidebar** field sets or removes it, and refuses a width that would cut a widget.
+- **Compatibility.** The field is optional within schema 1. Profiles without it render as before, and older builds ignore it.
+- **Preset.** Analysis uses a 3-column sidebar (session catalog, data quality) on wide and compact screens.
+
+**Edit mode (CR-007).** Each widget gets a bar above its content holding the move handle, the widget name and size, and the resize handle. It is 30 px high, or 44 px on touch (coarse-pointer) screens. The widget content starts below the bar, so handles never cover its title, values or badges.
+
 **Collision policy.** A move or resize that would overlap another widget or leave the grid is rejected, the widget keeps its original position, and the editor says why. Placement is never resolved by pushing other widgets.
 
 **Presets.** Drive, Engineer and Analysis are built from the same schema and registry. They are read-only:
@@ -168,7 +178,7 @@ If there is no portrait variant, the compact variant is reflowed into a single c
 | `simtel.profiles.v1` | all user profiles, one JSON document written atomically |
 | `simtel.active.v1` | active profile ID |
 | `simtel.recovery.v1` | a profile document that failed validation on load, kept for manual recovery/export |
-| `simtel.prefs.v1` | display rate (30/60), safe palette, controls strip open |
+| `simtel.prefs.v1` | display rate (30/60), safe palette, controls strip open, profiles with a collapsed sidebar |
 
 **Loading.** Each profile is validated on load: the layout schema and, for every known widget, the registry's typed `validateConfig` (so a stored or imported layout cannot carry, e.g., an out-of-range segment count into a renderer). An invalid profile is skipped and moved to recovery, and the remaining profiles still load. Corrupt JSON falls back to the presets. A dangling active ID falls back to Drive. Skipped or unreadable data is appended to the recovery copy (bounded to 2 MiB), never silently dropped. If browser storage is unavailable (e.g. blocked), the Settings panel warns that layouts last only for the tab.
 

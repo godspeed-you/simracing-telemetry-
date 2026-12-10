@@ -184,6 +184,66 @@ index, versioned schema). They are never written to the telemetry store or the
 server. The bounds are in `docs/WIDGETS-002.md`. Presets are immutable built-in
 profiles in the same schema. Editing a preset creates a user copy.
 
+### 7. Amendments from the independent acceptance review (2026-12-10)
+
+Owner-requested follow-up to the review of candidate `897f463`
+(CR-004 to CR-011). The contracts above stay valid; these refine them.
+
+* **Bind address policy (CR-005).** The listen address is classified
+  syntactically and platform independently (`config::classify`):
+  loopback (127/8, `::1`) is local mode; RFC 1918 IPv4 and IPv6 ULA
+  `fc00::/7` are *private* and allowed with `--lan`. Link-local
+  (169.254/16, `fe80::/10`), the RFC 6598 shared space (100.64/10, CGNAT)
+  and every other unicast address (*public*) are refused in LAN mode unless
+  the separately named `--allow-non-private-bind` is given, which itself
+  requires `--lan`. Multicast, broadcast, documentation (192.0.2/24,
+  198.51.100/24, 203.0.113/24, `2001:db8::/32`), benchmarking (198.18/15),
+  reserved/special-purpose (0/8, 192.0.0/24, 240/4, IPv4-compatible `::/96`,
+  NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, `100::/64`, `fec0::/10`) and
+  IPv4-mapped IPv6 (`::ffff:0:0/96`, refused so the result cannot depend on
+  dual-stack socket options; use the IPv4 form) are refused in every mode.
+  The wildcard rules (§4) are unchanged and independent of the override.
+  Pairing, roles, CSRF and the exact Host/Origin checks apply to every bind.
+  The classification is a guard against mistakes, not a network boundary: it
+  cannot know which interfaces exist, whether a "private" network is shared,
+  or what a router forwards. Firewall rules remain the operator's job.
+* **Incoming WebSocket budget (CR-011).** Each connection has a token bucket
+  (burst 32, refill 16/s). A message costs one token per started 4 KiB, at
+  least one, and a `subscribe` at least four, because it rebuilds the schema
+  and snapshot under the hub lock. When the bucket is empty the connection
+  stops *reading* until it has refilled: TCP flow control pushes back on the
+  sender, nothing is dropped or reordered, and no new close code exists. The
+  writer side is polled first: its work comes only from the 60 Hz tick and
+  the bounded reliable queue, so it cannot starve reading. The previous
+  reader-first order let a client that kept sending starve its own writer.
+  Logout, revocation and shutdown close via the writer side and so reach a
+  throttled connection immediately. Counted in `incoming_throttled`.
+* **Write timeout (CR-010).** A WebSocket write that blocks for 5 s drops the
+  client without a close frame and increments `write_timeouts`. The timeout
+  and a per-connection `SO_SNDBUF` request are `#[doc(hidden)]`
+  `ServeConfig` fields used only by the integration test that bounds kernel
+  buffering; they are not CLI options.
+* **Collapsible sidebar (CR-006).** A layout variant may carry an optional
+  `sidebar` (1–6 columns): the leftmost columns, which widgets must lie fully
+  inside or outside. This is a backward-compatible addition to layout schema
+  1: profiles without the field render as before, and older builds drop it.
+  On wide screens the sidebar collapses (state per profile in the browser
+  preferences, never in the profile itself), giving its width to the rest of
+  the grid. On compact and portrait screens it opens as a drawer. The
+  mechanism is generic (any custom profile can use it through the editor);
+  the Analysis preset uses it for the session catalog and data quality.
+* **MPL-2.0 build tool exception (CR-009).** The owner authorized, through the
+  review follow-up prompt, one documented exception: `lightningcss` and its
+  platform binary packages (MPL-2.0), Vite 8's required default CSS
+  minifier, may be used at build time. It does not authorize any MPL-2.0
+  runtime or bundled dependency. `web/scripts/licenses.mjs` enforces the
+  exception by package name, fails if any MPL-2.0 package is bundled, and
+  fails if any file in `dist/` contains a lightningcss or MPL marker. To keep
+  generated `--lightningcss-*` polyfill properties out of the shipped CSS,
+  the dark color scheme is declared only by the HTML `color-scheme` meta
+  tag. The verification is recorded in `docs/DEPENDENCIES.md`. The project
+  license stays Apache-2.0.
+
 ## Alternatives considered
 
 * **uPlot.** Rejected for the reason in §5. It remains an option if the

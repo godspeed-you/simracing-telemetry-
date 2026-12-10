@@ -1,6 +1,6 @@
 # SPEC-002 evidence — telemetry server and configurable dashboard (v0.0.2 candidate)
 
-Status: **release candidate for independent acceptance review.** Not merged, tagged or released.
+Status: **release candidate after the independent acceptance review follow-up (CR-004 – CR-011, §12), for independent follow-up review.** Not merged, tagged or released.
 
 Branch: `spec-002/server-dashboard`. Baseline: v0.0.1 release, tag `v0.0.1` = `main` (merge `fb5db5d`). Candidate commit and CI run: see §10.
 
@@ -21,7 +21,7 @@ A green CI run alone is not counted. Each gate names the tests that ran.
 | Toolchain | rustc/cargo 1.94.0, Node v22.23.5, npm 10.9.9 |
 | Browsers | Playwright 1.65.2: Chromium 159.0.8154.6 (headless shell); WebKit 2388 (needs user-space `libavif16`, §2) |
 | Build | `SIMTEL_REQUIRE_WEB=1 cargo build --release -p telemetry-cli -j4` (embedded dashboard) |
-| Resource policy | at most 4 build jobs; working set at handoff: `target/` 3.7 GiB, `web/node_modules` 84 MiB, private SPEC-002 data (stores, bench, logs, real-data screenshots) 120 MiB; 658 GiB free. No sudo and no system changes. |
+| Resource policy | at most 4 build jobs; working set at handoff: `target/` 4.3 GiB, `web/node_modules` 84 MiB, private SPEC-002 data (stores, bench, logs, CR-004 run logs and a build of the reviewed code, real-data screenshots) 619 MiB; 657 GiB free. No sudo and no system changes. |
 
 **Synthetic fixtures** (public; `simtel synth-ld`, deterministic):
 
@@ -48,25 +48,25 @@ private bench data.
 |---|---|---|
 | Format | `cargo fmt --all --check` | exit 0 |
 | Lint | `cargo clippy --workspace --all-targets --locked -j4 -- -D warnings` | exit 0 |
-| Tests | `cargo test --workspace --locked -j4` | exit 0; **134 passed**, 0 failed, 0 ignored (19 test binaries; `telemetry-server`: 18 unit + 17 integration) |
+| Tests | `cargo test --workspace --locked -j4` | exit 0; **144 passed**, 0 failed, 0 ignored (`telemetry-server`: 23 unit + 21 integration + 1 vector) |
 | Rustdoc | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked` | exit 0 |
 | Supply chain | `cargo deny check` | exit 0; `advisories ok, bans ok, licenses ok, sources ok` |
 | Frontend install | `npm ci --ignore-scripts` (lockfile v3) | exit 0 |
-| Typecheck | `npm run check` (svelte-check) | exit 0; 346 files, 0 errors, 0 warnings |
+| Typecheck | `npm run check` (svelte-check) | exit 0; 348 files, 0 errors, 0 warnings |
 | Lint | `npm run lint` (eslint) | exit 0 |
-| Unit | `npm test` (vitest) | exit 0; **54 passed** |
-| Build | `npm run build` (Vite) | exit 0; JS 174 kB (60 kB gzip) |
-| JS licenses | `node scripts/licenses.mjs` (generated inventory committed) | exit 0, no diff |
+| Unit | `npm test` (vitest) | exit 0; **58 passed** |
+| Build | `npm run build` (Vite) | exit 0; JS 178.5 kB (61.5 kB gzip), CSS 14.8 kB; build ID `aabb1247c614a88c` |
+| JS licenses | `node scripts/licenses.mjs` (generated inventory committed; policy self-test; `dist/` marker scan, §12.5) | exit 0, no diff |
 | Release build | `SIMTEL_REQUIRE_WEB=1 cargo build --release --locked -j4 -p telemetry-cli` | exit 0 |
 | Release smoke | `scripts/smoke-release.sh target/release/simtel 0.0.2` | exit 0; `PASS (serve)`; replay `trace_sha256` `510476702e36413bd5d4d2a0f164cb571b79782df45b6c098f4804a8f0118834` (unchanged from SPEC-001) |
-| e2e Chromium | `SIMTEL_BIN=../target/release/simtel npx playwright test --project=chromium --trace off` | exit 0; **37 passed, 1 skipped** (the private real-data spec, skipped without `SIMTEL_REAL_STORE`); 45 screenshots |
-| e2e real data (private) | `SIMTEL_REAL_STORE=<private> SIMTEL_REAL_SHOTS=<private> … npx playwright test real.spec.ts control.spec.ts --project=chromium` | exit 0; 5 passed; 4 real-data screenshots kept outside the repository |
+| e2e Chromium | `SIMTEL_BIN=../target/release/simtel npx playwright test --project=chromium --trace off` | exit 0; **53 passed, 1 skipped** (the private real-data spec, skipped without `SIMTEL_REAL_STORE`); 70 screenshots |
+| e2e real data (private) | `SIMTEL_REAL_STORE=<private> SIMTEL_REAL_SHOTS=<private> SIMTEL_BIN=../target/release/simtel npx playwright test real.spec.ts --project=chromium` | exit 0; 1 passed (two real sessions); 4 real-data screenshots kept outside the repository |
 | e2e WebKit smoke | `npx playwright test --project=webkit-smoke` | exit 0; 1 passed (CI and locally) |
-| e2e WebKit, full suite (local only) | every spec in the WebKit 2388 `Desktop Safari` device (DPR 2) via a temporary, uncommitted config | exit 0; **38 passed, 1 skipped**. The system lacks `libavif16`; with the owner's permission, Playwright WebKit ran with `LD_PRELOAD` of `libavif16`/`libgav1-1`/`libyuv0` extracted from the Ubuntu 24.04 packages into a private user directory (no system change) |
+| e2e WebKit, full suite (local only) | every spec in the WebKit 2388 `Desktop Safari` device via a temporary, uncommitted config, `SIMTEL_BIN=../target/release/simtel` | exit 0; **53 passed, 1 skipped**. A first attempt without `SIMTEL_BIN` used a stale debug binary whose embedded dashboard predated the CR-006/007 changes (22 failures, all missing new elements); its log is kept and marked invalid, and the debug binary was rebuilt. The system lacks `libavif16`; with the owner's permission, Playwright WebKit ran with `LD_PRELOAD` of `libavif16`/`libgav1-1`/`libyuv0` extracted from the Ubuntu 24.04 packages into a private user directory (no system change) |
 | Benchmarks | `scripts/bench-serve.py`, `scripts/bench-browser.mjs` | §6 |
 | Soak | `scripts/soak-serve.py` + `scripts/soak-browser.mjs`, 30 min | §7 |
 
-SPEC-001 tests are part of the 134 and all pass. The SPEC-001 replay trace hash
+SPEC-001 tests are part of the 144 and all pass. The SPEC-001 replay trace hash
 is unchanged.
 
 ## 3. Acceptance gates S01–S11
@@ -74,10 +74,10 @@ is unchanged.
 | Gate | Status | Evidence |
 |---|---|---|
 | S01 Distribution/protocol | **PASS** (Windows: CI) | Single executable with the dashboard embedded (`build.rs`, `dashboard_embedded: true`). `smoke-release.sh` starts `serve` from an empty temp directory, offline, with no frontend sources or Node, and checks UI, an asset, the API, the Host check and the WebSocket handshake (`scripts/ws-smoke.py`). Linux and Windows release builds and the same smoke run in the CI `package` job. Protocol and API: `docs/PROTOCOL-002.md`, golden vector `tests/vectors.rs`, `decoder_rejects_malformed`, `protocol_violations_close_the_socket` (malformed, version, limits). No external runtime requests: every e2e page runs with `guard()`, which fails on any off-origin request; CSP is asserted in `host_and_origin_are_enforced`. |
-| S02 Stream and fanout | **PASS** | 30/60 Hz measured with 3 healthy + 1 slow client on real data (§6). Tests: `stream_handshake_and_native_samples_unchanged` (native samples bit-identical to the replay engine), `fanout_slow_client_does_not_stall_healthy_clients` (bounded queues, 4408 for the slow client, healthy cadence kept, max-client 4429), `replay_controls_epochs_and_staleness`, `subscribe_changes_channels_and_rate`, `source_switch_and_shutdown_under_load_with_stuck_clients` (switch while playing under load: no old-epoch frame afterwards; 40-command burst gets 429s; shutdown < 5 s with stuck clients). e2e `reconnect: …`, `client cap: …`. |
-| S03 Responsive UI | **PARTIAL** | Chromium: Drive at 800×480, 1280×800, 1920×1080, 2560×1440, each at DPR 1 and 2, asserted to have no scroll, overlap or clipped critical values (`presets.spec.ts`). Engineer and Analysis at all four; portrait 480×800 fallback; resize across breakpoints. Keyboard, mouse and touch emulation in `editor.spec.ts` and `plot.spec.ts`; no stuck crosshair (`plot.spec.ts`). Screenshots: all presets at all four landscape viewports and portrait; editor (palette and settings), unsupported and reconnect states at all four (`evidence.spec.ts`); §8. WebKit: the smoke runs in CI and locally; the full suite passes locally in WebKit (DPR 2), see §2. **Open:** DPR 2 screenshots exist only for Drive 1280×800 (geometry is asserted at all four viewports); the physical tablet is DEFERRED to SPEC-005 per spec. |
+| S02 Stream and fanout | **PASS** | 30/60 Hz measured with 3 healthy + 1 slow client on real data (§6). Tests: `stream_handshake_and_native_samples_unchanged` (native samples bit-identical to the replay engine), `fanout_slow_client_does_not_stall_healthy_clients` (bounded queues, 4408 for the slow client, healthy cadence kept, max-client 4429), `replay_controls_epochs_and_staleness`, `subscribe_changes_channels_and_rate`, `source_switch_and_shutdown_under_load_with_stuck_clients` (switch while playing under load: no old-epoch frame afterwards; 40-command burst gets 429s; shutdown < 5 s with stuck clients), `write_timeout_drops_blocked_client_and_releases_it`, `closed_writer_is_not_counted_as_slow`. e2e `reconnect: …`, `client cap: …`. |
+| S03 Responsive UI | **PASS** (physical tablet DEFERRED) | Chromium: Drive at 800×480, 1280×800, 1920×1080, 2560×1440, each at DPR 1 and 2, asserted to have no scroll, overlap or clipped critical values (`presets.spec.ts`). Engineer and Analysis at all four; portrait 480×800 fallback; resize across breakpoints. Keyboard, mouse and touch emulation in `editor.spec.ts` and `plot.spec.ts`; no stuck crosshair (`plot.spec.ts`). Every preset at every landscape viewport and in portrait, at DPR 1 and 2, is asserted to have no widget overlap, no horizontal overflow and no text below 11 px. Analysis sidebar collapse and drawer: `sidebar.spec.ts`; edit handles: `editbar.spec.ts` (§12). Screenshots: §8. WebKit: the smoke runs in CI and locally; the full suite passes locally in WebKit, see §2. The physical tablet is DEFERRED to SPEC-005 per spec. |
 | S04 Data integrity | **PASS** | Mixed rates 20/60/100/200 Hz in the synthetic fixture; e2e `invalid (NaN) is distinct from a valid zero; seek resets history; units separate panes`, `ended source and idle (no session) states are labelled`; server `invalid_samples_and_valid_zero_are_distinct`, `replay_controls_epochs_and_staleness` (stale, paused, seek, epoch), `ten_x_replay_is_decimated_with_real_samples_and_counts`, `decimation_never_bridges_markers`; frozen: `freeze is local, …`; disconnected: `reconnect: …` and `evidence.spec.ts` (status shows "no current data"). Schema renegotiation on source change: `operator selects another session from the catalog; history resets`. Empty and uncertain sessions: §5 D1/D6. Delta is a disabled placeholder; no position or intervention is computed. |
-| S05 Network security | **PASS** | `default_is_loopback_local_mode`, `host_and_origin_are_enforced` (hostile and missing Origin, DNS-rebinding Host), `local_mode_is_read_only_by_default`, `lan_mode_requires_pairing_roles_and_csrf` (read-only vs operator, CSRF, logout and revocation close the WebSocket), `sessions_expire_by_role_idle_and_absolute_ttl`, `pairing_is_rate_limited`, `brute_force_is_limited_per_ip_and_globally`, `body_deadline_and_planted_cookie` (408 body deadline, planted cookie does not shadow), oversized/malformed in `protocol_violations_close_the_socket`, `errors_do_not_leak_paths_and_api_404_is_json`, `tls_serves_https_with_secure_cookie`, `per_ip_connection_cap_applies_to_lan_peers_only`. Plain-HTTP LAN warning: printed at startup (`lib.rs`); checked manually with `simtel serve --lan --bind <host-only bridge address>:0` (warning printed; `--lan` with a loopback address is refused, exit 2); documented in `docs/OPERATIONS.md`. No automated test. Manual TLS smoke with a local CA: HTTPS health ok, plain HTTP refused, `__Host-` cookie with `Secure`. Review: §9. |
+| S05 Network security | **PASS** | `default_is_loopback_local_mode`, `host_and_origin_are_enforced` (hostile and missing Origin, DNS-rebinding Host), `local_mode_is_read_only_by_default`, `lan_mode_requires_pairing_roles_and_csrf` (read-only vs operator, CSRF, logout and revocation close the WebSocket), `sessions_expire_by_role_idle_and_absolute_ttl`, `pairing_is_rate_limited`, `brute_force_is_limited_per_ip_and_globally`, `body_deadline_and_planted_cookie` (408 body deadline, planted cookie does not shadow), oversized/malformed in `protocol_violations_close_the_socket`, `errors_do_not_leak_paths_and_api_404_is_json`, `tls_serves_https_with_secure_cookie`, `per_ip_connection_cap_applies_to_lan_peers_only`. Bind address policy (CR-005, §12.3): `address_classes`, `lan_bind_policy_by_class`, `host_policy_unchanged_by_bind_class`, CLI `serve_bind_policy_is_checked_before_binding`. Incoming message budget (CR-011): `incoming_floods_are_bounded_and_fair`, `logout_and_shutdown_under_incoming_flood`. Plain-HTTP LAN warning: printed at startup (`lib.rs`); checked manually with `simtel serve --lan --bind <host-only bridge address>:0`; documented in `docs/OPERATIONS.md`. The warning text itself has no automated test. Manual TLS smoke with a local CA: HTTPS health ok, plain HTTP refused, `__Host-` cookie with `Secure`. Review: §9. |
 | S06 Performance/soak | **PASS** with recorded limitations | §6 and §7: 30-minute local soak on the release build with real data, bounded CI stress tests, slow client, shutdown. Latency is same-host correlated with stated uncertainty; browser numbers are headless Chromium. |
 | S07 Editor/profiles | **PASS** | `editor.spec.ts`: every registry widget added, configured and removed; keyboard move/resize/collision/delete; mouse drag with snap and rollback; touch; undo/redo, save/cancel; duplicate/rename/delete/reset; export/import round trip and malicious import rejected; corrupt storage recovered; breakpoint variants. vitest `layout.test.ts` (schema, migration, typed config validation, recovery). Presets use the same schema (`presets pass validateStoredProfile`). |
 | S08 Plot/interaction | **PASS** | `plot.spec.ts`: shared transient cursor cleared on pointerleave, Escape, touch end and cancel; pinned cursor explicit; freeze local; zoom/pan within retained data; reset. `no DOM growth and bounded buffers during 1x playback`; gaps are drawn as breaks (`draw.ts`, `decimation_never_bridges_markers`). G-G and tyre/suspension (P1) shipped and covered by the "every widget" editor test and the Engineer screenshots; wheel positions and sign convention are labelled unverified. |
@@ -115,8 +115,10 @@ handle).
 
 ## 6. Performance (SPEC-002 §7)
 
-**Setup.** think3 (§1), Linux, release build of the final candidate code, all
-processes on one host over loopback. Input: real session `s-8f5e94f2564d4b48`
+**Setup.** think3 (§1), Linux, release build of the follow-up candidate code
+(embedded build ID `aabb1247c614a88c`; run 2026-12-10 15:15–15:27), all
+processes on one host over loopback. The tables replace the numbers of the
+first candidate; the differences are within run-to-run variation. Input: real session `s-8f5e94f2564d4b48`
 (78 channels at 20/60/100/200 Hz, from the SPEC-001 import), started at 1x
 with `--autoplay` unless noted. Outputs are kept privately as JSON.
 
@@ -140,41 +142,43 @@ node scripts/bench-browser.mjs --bin target/release/simtel --store <private> --s
 
 | Run | Rate, speed, channels | fps per healthy client | Interval p50 / p95 / max | Seq. gaps | Per-client throughput | flush→recv p95 | ingest→recv p95 (± uncertainty) | Server CPU / RSS |
 |---|---|---|---|---|---|---|---|---|
-| drive60 | 60 Hz, 1x, Drive (5 ch) | 60.0, 60.0, 60.0 | 16.65 / 17.98 / 25.5 ms | 0 | 10.5 kB/s = **0.084 Mbit/s** | 1.34 ms | 18.1 ms (±0.09) | 11.6 % / 83.1 MiB |
-| drive30 | 30 Hz, 1x, Drive | 30.0 ×3 | 33.2 / 34.7 / 37.1 ms | 0 | 0.062 Mbit/s | 1.48 ms | 34.3 ms (±0.09) | 10.1 % / 83.3 MiB |
-| eng60 | 60 Hz, 1x, Engineer (28 ch) | 60.0 ×3 | 16.65 / 17.92 / 22.4 ms | 0 | **0.489 Mbit/s** | 1.37 ms | 18.3 ms (±0.07) | 11.0 % / 83.2 MiB |
-| all60 | 60 Hz, 1x, all 78 ch | 60.0 ×3 | 16.67 / 18.03 / 25.9 ms | 0 | 1.52 Mbit/s | 1.43 ms | 17.3 ms (±0.13) | 11.5 % / 83.3 MiB |
-| eng60x10 | 60 Hz, **10x**, Engineer | 60.0 ×3 | 16.64 / 17.81 / 34.3 ms | 0 | 2.46 Mbit/s | 1.22 ms | 18.1 ms (±0.09) | 27.4 % / 83.8 MiB |
+| drive60 | 60 Hz, 1x, Drive (5 ch) | 60.0, 60.0, 60.0 | 16.67 / 17.93 / 21.7 ms | 0 | 10.7 kB/s = **0.086 Mbit/s** | 1.30 ms | 17.7 ms (±0.08) | 10.8 % / 83.3 MiB |
+| drive30 | 30 Hz, 1x, Drive | 30.0 ×3 | 33.3 / 34.5 / 42.3 ms | 0 | 0.062 Mbit/s | 1.28 ms | 34.8 ms (±0.09) | 9.6 % / 83.3 MiB |
+| eng60 | 60 Hz, 1x, Engineer (28 ch) | 60.0 ×3 | 16.63 / 17.90 / 37.1 ms | 0 | **0.491 Mbit/s** | 1.41 ms | 17.3 ms (±0.07) | 11.5 % / 83.4 MiB |
+| all60 | 60 Hz, 1x, all 78 ch | 60.0 ×3 | 16.65 / 18.02 / 21.1 ms | 0 | 1.52 Mbit/s | 1.35 ms | 16.9 ms (±0.09) | 11.0 % / 83.5 MiB |
+| eng60x10 | 60 Hz, **10x**, Engineer | 60.0 ×3 | 16.63 / 17.75 / 25.6 ms | 0 | 2.47 Mbit/s | 1.18 ms | 18.0 ms (±0.08) | 25.4 % / 83.8 MiB |
 
 All runs:
 - Slow client: dropped by the 5 s write timeout (`write_timeouts` 1, `slow_disconnects` 0); the healthy clients were unaffected.
+- `incoming_throttled` 0 in every run: ordinary clients never reach the incoming message budget (§12.4).
 - Shutdown with clients attached: 0.015–0.016 s, exit 0.
-- Idle (session loaded, no clients, 30 s after the drive60 run): **0.6 % CPU, 7.4 MiB RSS**.
-- At 10x every frame is flagged decimated: 3,604 frames per client and 242,630 decimated channel blocks in total. These are real min/max/marker samples (§3 S04).
+- Idle (session loaded, no clients, 30 s after the drive60 run): **0.6 % CPU, 7.3 MiB RSS**.
+- At 10x every frame is flagged decimated: 3,604 frames per client and 242,534 decimated channel blocks in total. These are real min/max/marker samples (§3 S04).
 
 ### Browser render (one dashboard, 60 Hz subscription, 60 s after 5 s warm-up)
 
 | Viewport | Preset | rAF fps | rAF interval median / p95 / max | Long frames > 50 ms | Frames received/s | Seq. gaps | ingest→render p50 / p95 (clock RTT) | JS heap |
 |---|---|---|---|---|---|---|---|---|
-| 1280×800 | Drive | 60.0 | 16.7 / 16.7 / 33.3 ms | 0 | 60.1 | 0 | 29.8 / **31.7 ms** (1.3 ms) | 5.9 MB |
-| 1280×800 | Engineer | 59.95 | 16.7 / 16.7 / 33.4 ms | 0 | 60.1 | 0 | 28.4 / 30.6 ms (0.3 ms) | 14.7 MB |
-| 1920×1080 | Drive | 59.95 | 16.7 / 16.7 / 33.3 ms | 0 | 60.1 | 0 | 14.8 / 29.6 ms (0.7 ms) | 4.6 MB |
-| 1920×1080 | Engineer | 59.72 | 16.7 / 16.7 / 33.4 ms | 0 | 60.1 | 0 | 16.8 / 20.1 ms (0.3 ms) | 13.9 MB |
-| 1920×1080 | Analysis | 59.13 | 16.7 / 16.8 / 50.0 ms | 0 | 60.1 | 0 | 29.4 / **44.5 ms** (0.4 ms) | 8.4 MB |
+| 1280×800 | Drive | 59.98 | 16.7 / 16.8 / 33.4 ms | 0 | 60.2 | 0 | 25.9 / 27.9 ms (0.5 ms) | 7.7 MB |
+| 1280×800 | Engineer | 60.00 | 16.7 / 16.7 / 16.8 ms | 0 | 60.1 | 0 | 25.1 / 27.0 ms (0.3 ms) | 15.8 MB |
+| 1280×800 | Analysis | 59.95 | 16.7 / 16.8 / 33.4 ms | 0 | 60.1 | 0 | 27.6 / 29.4 ms (0.4 ms) | 12.0 MB |
+| 1920×1080 | Drive | 59.90 | 16.7 / 16.7 / 50.1 ms | 1 | 60.1 | 0 | 28.9 / 30.8 ms (0.7 ms) | 5.6 MB |
+| 1920×1080 | Engineer | 59.75 | 16.7 / 16.8 / 50.1 ms | 1 | 60.1 | 0 | 24.4 / **26.2 ms** (0.5 ms) | 14.3 MB |
+| 1920×1080 | Analysis | 59.55 | 16.7 / 16.8 / 50.1 ms | 1 | 60.1 | 0 | 29.7 / **32.2 ms** (0.3 ms) | 7.4 MB |
 
-0 page errors and 0 reconnects in every run.
+0 page errors and 0 reconnects in every run. Analysis at 1280×800 is new in this matrix. Each 1920×1080 run had one frame interval of 50.1 ms (just over the 50 ms long-frame threshold); there were no others.
 
 ### Assessment against SPEC-002 §7
 
 | Metric | Target | Result | Status |
 |---|---|---|---|
-| Active publish cadence | mean ≥ 90 % of requested; p95 ≤ 2.5 periods | 100 % at 30 and 60 Hz; p95 1.04–1.08 periods | **met** |
-| Render | ≥ 50 FPS mean on a 60 Hz-capable browser | 59.1–60.0 FPS headless Chromium | **met** (headless; physical tablet DEFERRED) |
-| Latency | local 1x p95 ingest→render ≤ 100 ms | ≤ 44.5 ms, clock uncertainty ≤ 0.65 ms | **met** (same host) |
+| Active publish cadence | mean ≥ 90 % of requested; p95 ≤ 2.5 periods | 100 % at 30 and 60 Hz; p95 1.03–1.08 periods | **met** |
+| Render | ≥ 50 FPS mean on a 60 Hz-capable browser | 59.55–60.0 FPS headless Chromium | **met** (headless; physical tablet DEFERRED) |
+| Latency | local 1x p95 ingest→render ≤ 100 ms | ≤ 32.2 ms, clock RTT ≤ 0.7 ms | **met** (same host) |
 | Fanout | ≥ 3 healthy + 1 slow; cadence kept; max-client rejection | met in all runs; 4429 and 4408 in tests | **met** |
-| Resource use | 1x + 3 clients ≤ 150 MiB and ≤ 50 % of one core; idle ≤ 60 MiB and ≤ 2 % | 83 MiB, 10–12 %; idle 7.4 MiB, 0.6 % | **met** |
-| Soak | final RSS ≤ warm-up + max(20 MiB, 15 %) | 91.5 ≤ 103.8 MiB | **met** (§7) |
-| Throughput | ≤ 1 Mbit/s for typical default layouts | Drive 0.084, Engineer 0.489 Mbit/s; all 78 channels 1.52 Mbit/s (not a default layout); 10x Engineer 2.46 Mbit/s with explicit decimation | **met** for the default layouts |
+| Resource use | 1x + 3 clients ≤ 150 MiB and ≤ 50 % of one core; idle ≤ 60 MiB and ≤ 2 % | 83 MiB, 10–12 %; idle 7.3 MiB, 0.6 % | **met** |
+| Soak | final RSS ≤ warm-up + max(20 MiB, 15 %) | 85.8 ≤ 104.3 MiB | **met** (§7) |
+| Throughput | ≤ 1 Mbit/s for typical default layouts | Drive 0.086, Engineer 0.491 Mbit/s; all 78 channels 1.52 Mbit/s (not a default layout); 10x Engineer 2.47 Mbit/s with explicit decimation | **met** for the default layouts |
 | Shutdown | ≤ 5 s under saturated queues | 0.016 s in the benchmarks; < 5 s with stuck clients in `source_switch_and_shutdown_under_load_with_stuck_clients` | **met** |
 
 **Limitations.**
@@ -184,79 +188,78 @@ All runs:
 
 ## 7. Soak
 
-**Build:** release binary of commit `a8387bf` (the code at soak time; the
-later `write_timeouts` counter is not in it). Local, think3, 2026-12-10,
-30.5 min. Real session `s-8f5e94f2564d4b48` from a fresh copy of the store.
+**Build:** release binary of the follow-up candidate code (the same binary
+as §6, embedded build ID `aabb1247c614a88c`). Local, think3, 2026-12-10
+15:27–15:58, 30.5 min. Real session `s-8f5e94f2564d4b48` from a fresh copy
+of the store. It was repeated because the follow-up changed server behaviour
+(WebSocket loop order, incoming budget, slow-client accounting).
 
 ```text
 python3 scripts/soak-serve.py --bin target/release/simtel --store <fresh copy> \
     --session s-8f5e94f2564d4b48 --minutes 30 --warmup-minutes 5 \
-    --import-ld <second real LD> --json <private>/soak-final-serve.json --url-file <private>
-node scripts/soak-browser.mjs --url-file <private> --minutes 29 --json <private>/soak-final-browser.json
+    --import-ld <second real LD> --json <private>/serve.json --url-file <private>
+node scripts/soak-browser.mjs --url-file <private> --minutes 29 --json <private>/browser.json
 ```
 
 Both exit 0. Load during the run:
 - 2 healthy WebSocket clients at 60 Hz (28 and 5 channels) for the whole run.
 - 1 slow client (2 KiB receive buffer, never reads).
-- 1 headless Chromium dashboard at 1280×800 that cycles Drive → Engineer → Analysis → a user copy every 30 s, and edits the user copy every 2 min (remove a widget and save, then add it back and save).
+- 1 headless Chromium dashboard at 1280×800. It cycles Drive → Engineer → Analysis → a user copy every 30 s, and edits the user copy every 2 min (remove a widget and save, then add it back and save).
 - A churn client every minute (connect, read ~10 s, alternately clean close and abrupt socket close): 30 clients.
 - A seek every 2 minutes: 15.
-- CLI import of a second real recording while serving at 150 s.
+- A CLI import of a second real recording while serving, at 151 s.
 - A source switch to that session and back (select, play, seek to the previous position) every 5 minutes: 6 pairs.
 
 **Server** (sampled every second from `/proc`):
 
 | Metric | Result | Target |
 |---|---|---|
-| RSS start / end of 5-min warm-up / final / max after warm-up | 83.0 / 83.8 / 91.5 / 92.7 MiB | final ≤ warm-up + max(20 MiB, 15 %) = 103.8 MiB: **met** |
-| CPU, mean over the run | 6.83 % of one core | — |
-| Healthy clients | 109,539 frames each, 59.81 fps, closed by shutdown (1001), no error | ≥ 90 % of 60 Hz: **met** |
-| Churn clients | 30, 0 errors, ≥ 579 frames each | — |
+| RSS start / end of 5-min warm-up / final / max after warm-up | 83.1 / 84.3 / 85.8 / 85.9 MiB | final ≤ warm-up + max(20 MiB, 15 %) = 104.3 MiB: **met** |
+| CPU, mean over the run | 6.61 % of one core | — |
+| Healthy clients | 109,549 frames each, 59.81 fps, 0 frames replaced, reliable high-water 4, closed by shutdown (1001), no error | ≥ 90 % of 60 Hz: **met** |
+| Slow client | dropped by the 5 s write timeout: `write_timeouts` 1, `slow_disconnects` 0 | counted (CR-010) |
+| Churn clients | 30, 0 errors, ≥ 575 frames each | — |
 | Seeks / switches | 15 seeks accepted; 6 switches and 6 switch-backs, every request HTTP 200 | — |
 | CLI import while serving | exit 0, 0.9 s; catalog total 2; second session found by the running server | — |
-| Control rejects / clients rejected / source reconnects / stop timeouts | 0 / 0 / 0 / 0 | — |
+| Control rejects / clients rejected / source reconnects / stop timeouts / incoming throttled | 0 / 0 / 0 / 0 / 0 | — |
 | Shutdown | 0.032 s, exit 0 | ≤ 5 s: **met** |
-
-The slow client was dropped by the server's 5 s write timeout. It was not in
-the final client list, and at the time no counter recorded it
-(`slow_disconnects` counts only reliable-queue overflow). This was found in
-the soak review and fixed afterwards with the `write_timeouts` counter (§9).
-A separate reproduction on the final build (real session, 1x, all channels,
-client never reads) shows the drop after 12.1 s: `write_timeouts` 1,
-`slow_disconnects` 0, replay still playing at 1x. There is no automated test,
-because the time to fill the kernel buffers depends on the host.
 
 **Browser** (headless Chromium, `--enable-precise-memory-info`, sampled every 30 s, 58 samples):
 
 | Metric | Result |
 |---|---|
-| JS heap | 27.5 MB at warm-up end, max 30.4 MB after warm-up, 24.6 MB final; it oscillates 5.5–30.4 MB with garbage collection, with no upward trend |
-| DOM nodes per profile (min–max) | Drive 143–150, Engineer 290–307, user copy 282–307, Analysis 266–455 |
+| JS heap | 11.9 MB at warm-up end, max 30.2 MB after warm-up, 10.7 MB final; it oscillates 5.8–30.2 MB with garbage collection, with no upward trend |
+| DOM nodes per profile (min–max) | Drive 143–150, Engineer 290–301, user copy 282–307, Analysis 268–457 |
 | Rings / ring samples | at most 28 rings and 91,963 samples (bounded by 4,096 per ring) |
-| Frames received | 104,248 in 1,742 s (59.85/s) |
+| Frames received | 104,246 in 1,742 s (59.84/s) |
 | Layout edits | 14 of 14 saved (7 removes, 7 adds); user profiles stayed at 1 |
-| Reconnects / page errors / long frames (> 50 ms) | 0 / 0 / 6 |
+| Reconnects / page errors / long frames (> 50 ms) | 0 / 0 / 9 |
 
 Result: **PASS**. There is no monotonic growth of server RSS, browser heap,
-DOM or buffers, and no stalls or errors.
+DOM or buffers, and no stalls or errors. The first candidate's soak (commit
+`a8387bf`, same load) is superseded; its server RSS was 83.8 → 91.5 MiB.
 
 ## 8. Screenshots
 
-`docs/evidence/screenshots/spec-002/` holds 43 PNGs from the final Chromium
-e2e run (`web/tests/e2e`). All use **synthetic** fixtures (car "Synthetic
-Car", venue "Synthetic Venue"). File names: `<state>_<width>x<height>_dpr<N>.png`.
-Two duplicates of `state-*` shots were left out. Real-data screenshots are
-kept outside the repository.
+`docs/evidence/screenshots/spec-002/` holds 70 PNGs (9.9 MB) from the final
+Chromium e2e run (`web/tests/e2e`). All use **synthetic** fixtures (car
+"Synthetic Car", venue "Synthetic Venue"). File names:
+`<state>_<width>x<height>_dpr<N>.png`. `scripts/curate-screenshots.py` copies
+them, re-encodes them losslessly (Pillow, maximum zlib level) and fails if
+any pixel differs; Chromium's PNGs were already near-optimal (−0.2 %).
+Real-data screenshots are kept outside the repository. The same specs pass
+in WebKit (§2); WebKit screenshots are not curated.
 
 | Content | Viewports |
 |---|---|
-| `drive`, `engineer`, `analysis` presets | 800×480, 1280×800, 1920×1080, 2560×1440 (DPR 1); Drive also 1280×800 DPR 2 |
-| `drive-portrait`, `engineer-portrait` | 480×800 |
-| `state-editor`, `state-editor-palette`, `state-editor-settings` (editor with palette and selected-widget settings) | all four landscape |
+| `drive`, `engineer`, `analysis` presets | 800×480, 1280×800, 1920×1080, 2560×1440 and 480×800 portrait, each at DPR 1 and 2 |
+| `analysis-sidebar-collapsed` (wide: sidebar collapsed, plots at full width) | 1280×800, 1920×1080, 2560×1440, each at DPR 1 and 2 |
+| `analysis-sidebar-drawer` (compact and portrait: sidebar opened as a drawer) | 800×480 and 480×800, each at DPR 1 and 2 |
+| `state-editor`, `state-editor-palette`, `state-editor-settings` (edit bar above every widget; palette; selected-widget settings) | all four landscape |
 | `state-unsupported-channels` (channels not in session) | all four landscape |
 | `state-reconnecting` (server stopped; "Reconnecting…", "no current data", history cleared) | all four landscape |
-| `connected`, `operator-controls`, `lan-pairing-gate`, `unsupported-widget` | 1280×800 |
-| `editor-palette-settings` (every widget added), `plot-cursor`, `plot-frozen-zoomed` | 1920×1080 |
+| `connected`, `operator-controls`, `lan-pairing-gate`, `unsupported-widget`, `reconnecting` | 1280×800 |
+| `editor-palette-settings` (every widget added), `plot-cursor`, `plot-frozen-zoomed`, `unsupported-channels` | 1920×1080 |
 | `viewer-frozen` | 800×480 |
 
 ## 9. Review
@@ -288,10 +291,10 @@ Fixed (commits `dd0b1cb`, `90e9378`, `a8387bf` and the final commit):
 | Tests/CI | The WebKit smoke failed in CI on a CSP console error. Playwright's WebKit screenshotter injects a `<style>` element that the strict CSP refuses. The full local WebKit run also exposed a DPR-1 assumption in the canvas check and a layout-settle race in the keyboard editor test. | `guard()` ignores exactly that message while a screenshot is in flight; the CSP is unchanged. The canvas check uses the page DPR. The rejected-move check compares grid placement (accessible label), and the cancel check polls for the settled layout. |
 | Benchmarks | `bench-browser.mjs` read the JS heap without `--enable-precise-memory-info`, so the values were quantized. | Flag added; §6 numbers come from the corrected script. |
 
-Accepted, not changed (for the independent review to confirm):
+Accepted by the independent review (not changed):
 - WebSocket heartbeats do not refresh the session idle timer. A viewer that only streams for longer than its idle timeout (12 h) is logged out. This fails safe.
-- `--lan` accepts any explicit interface address; there is no check that it is a private range. The startup warning and `docs/OPERATIONS.md` cover it.
-- In edit mode, the drag handle covers the first letters of each widget title (cosmetic; the overlay shows the widget type).
+
+The findings of the independent acceptance review itself (CR-004 – CR-011) are in §12.
 
 ## 10. CI
 
@@ -307,19 +310,186 @@ Workflow `.github/workflows/ci.yml` on every push to `spec-*/**`:
 |---|---|---|
 | 48518379208 | `832104b` | linux, windows, web, cargo-deny pass; e2e **failed**: WebKit smoke CSP console error from Playwright's screenshot injection (§9); package skipped |
 | 48519348144 | `a8387bf` | linux, windows, web, cargo-deny, e2e (Chromium + WebKit smoke) pass. In package (Linux, Windows), the release build and release smoke pass, but packaging **failed** because `docs/releases/v0.0.2.md` was not committed yet |
-| final | candidate head | reported in the handoff with the commit SHA (this file is not amended just to record its own run) |
+| 48530235877 | `897f463` | all jobs pass, including package (Linux, Windows). This is the candidate of the independent acceptance review |
+| follow-up | candidate head | reported in the handoff with the commit SHA (this file is not amended just to record its own run) |
 
 The `package` job uploads build artifacts only. Nothing is published, tagged
 or released by CI.
 
 ## 11. Known issues, deviations and limitations
 
-- **WebKit**: CI runs the smoke test only. The full WebKit suite ran locally with user-space libraries (§2), not in CI. Running it surfaced only test-harness issues (screenshot style injection vs CSP, a DPR-1 assumption, a layout-settle race), all fixed in the tests. One real but cosmetic WebKit behaviour: after the editor closes, the grid keeps its previous cell sizes (about 1 px) for a few frames until the ResizeObserver delivers the new size.
-- **Physical tablet, Wi-Fi latency, native AC EVO**: DEFERRED to SPEC-005. All browser numbers are headless Chromium on the development laptop.
-- **Flaky test, once**: during the review-fix iteration, one run of the server integration suite failed in about 29 runs while other heavy builds ran in parallel. It did not reproduce in 26 further runs, including under load; the failing test name was not captured. Timing-sensitive assertions were relaxed to tolerate scheduling jitter (at most 5 % decimated frames at 1x under contention).
-- **Analysis sidebar**: DASHBOARD-002 describes a collapsible side panel for the session browser; it is implemented as a grid widget the user can move, resize or remove. Design deviation for owner review.
-- **DPR 2 screenshots**: only Drive 1280×800; DPR 2 geometry is asserted at all four viewports.
-- **lightningcss (MPL-2.0)** is a build-only dependency of Vite and is not shipped in the binary (`docs/DEPENDENCIES.md`); owner review requested.
-- **Slow client in benchmarks and soak**: on loopback, a client that stops reading is dropped by the 5 s socket write timeout after the kernel buffers fill (about 12 s at 1x with all channels), before its reliable queue overflows. So the benchmarks and soak show no 4408 (`slow_disconnects` 0). Since the soak this drop is counted in `write_timeouts`. The 4408 path is proven deterministically in `fanout_slow_client_does_not_stall_healthy_clients` with an in-process stuck client. The write-timeout path has no automated test (§7).
-- **Soak history**: an earlier 30-minute soak ran on the pre-review build. §7 reports only the soak on `a8387bf`. The only server change after it is the `write_timeouts` counter on the drop path.
+- **WebKit**: CI runs the smoke test only. The full WebKit suite ran locally with user-space libraries (§2), not in CI. Earlier runs surfaced only test-harness issues (screenshot style injection vs CSP, a DPR-1 assumption, a layout-settle race), all fixed in the tests. One real but cosmetic WebKit behaviour: after the editor closes, the grid keeps its previous cell sizes (about 1 px) for a few frames until the ResizeObserver delivers the new size.
+- **Physical tablet, Wi-Fi latency, native AC EVO, Windows Service**: DEFERRED to SPEC-005. All browser numbers are headless Chromium on the development laptop.
+- **Intermittent server test (CR-004)**: the failures recorded during the first candidate's development were not reproduced in 50 runs of the reviewed code, including 20 under CPU contention. No root cause is claimed. The host-timing dependence in the assertions was removed (§12.1, §12.2).
+- **Slow client in benchmarks and soak**: on loopback, a client that stops reading is dropped by the 5 s socket write timeout once the kernel buffers fill, before its reliable queue overflows. So the benchmarks and soak show `write_timeouts` 1 and no 4408 (`slow_disconnects` 0). The 4408 path is tested deterministically in `fanout_slow_client_does_not_stall_healthy_clients` with an in-process stuck client. The write-timeout path is tested over real TCP in `write_timeout_drops_blocked_client_and_releases_it` (§12.4).
+- **Bind address validation is not a firewall** (§12.3, `docs/OPERATIONS.md`).
+- **Profiles and the sidebar collapse state are browser-local** (`localStorage`); they do not follow the user to another device.
+- **Reference lap, lap alignment, vehicle balance**: out of scope (SPEC-003 and later). The Delta widget is a disabled placeholder.
 - The real recording's venue field is the literal string `empty`, as exported; the dashboard shows it unchanged.
+
+## 12. Independent acceptance review follow-up (CR-004 – CR-011)
+
+The owner's independent acceptance review of candidate `897f463` (CI run
+48530235877) raised CR-004 to CR-011. Each finding was addressed on this
+branch. §2 to §8 and §10 are updated for the follow-up candidate. Logs, run
+outputs and negative-control outputs are kept privately with the bench data.
+
+| Finding | Disposition | Summary |
+|---|---|---|
+| CR-004 intermittent server test failure | **PASS** (not reproduced; no root cause claimed) | Timing assertions inventoried and justified (§12.1). Fixed wall-clock windows replaced by event waits with generous bounds. Rate checks compare with the frames the hub actually produced. The "≤ 5 % decimated" allowance became exact sample accounting. Final code: 30/30 normal and 20/20 contention runs pass; reviewed code: 30/30 and 20/20 (§12.2). The repetition found one real, different bug (a closed writer counted as a slow client), fixed with a test and a negative control. |
+| CR-005 LAN address policy | **PASS** | `config::classify` sorts bind addresses into the classes of §12.3. `--lan` accepts private (RFC 1918, ULA) addresses only; public, shared (CGNAT) and link-local addresses need the separate `--allow-non-private-bind`. Unit tests `address_classes`, `lan_bind_policy_by_class`, `host_policy_unchanged_by_bind_class`; CLI test `serve_bind_policy_is_checked_before_binding` (Linux and Windows CI). `docs/OPERATIONS.md` and `docs/CLI.md` state that this is not a firewall. |
+| CR-006 collapsible Analysis sidebar | **PASS** | A generic, optional `sidebar` field of a layout variant (schema 1, backward-compatible). Wide: collapsing gives the plots the full width, with no placeholder column; the state is stored per profile. Compact and portrait: a drawer, by touch and keyboard. Session, history, zoom and cursor are kept. Custom profiles get it through the editor. `layout.test.ts` (sidebar), `sidebar.spec.ts` (wide 1920×1080, tablet 1024×768, compact 800×480, portrait 480×800; Chromium and WebKit), screenshots in §8. |
+| CR-007 drag handle over titles | **PASS** | In edit mode each widget gets a dedicated edit bar (move handle, widget name and size, resize handle) above its content: 30 px, or 44 px on coarse pointers. `editbar.spec.ts` checks at six viewports (four landscape; tablet and portrait with touch) that no handle covers widget text and that touch targets are ≥ 44 px. |
+| CR-008 visual evidence | **PASS** | 70 synthetic screenshots: all three presets at 800×480, 1280×800, 1920×1080, 2560×1440 and 480×800 portrait, each at DPR 1 and 2; editor, palette, settings, unsupported and reconnect states at all four landscape sizes; Analysis with the sidebar expanded, collapsed and as a drawer. Lossless re-encoding with a pixel comparison (`scripts/curate-screenshots.py`). Real-data shots stay outside the repository. §8. |
+| CR-009 lightningcss (MPL-2.0) | **PASS** (owner-authorized exception) | Build-only exception for `lightningcss` and `lightningcss-*`, enforced by name. A new `dist/` scan fails the license check on any lightningcss or MPL marker. The two generated `--lightningcss-*` properties were removed from the shipped CSS. Binaries, bundle and CSS contain no marker (§12.5). `docs/DEPENDENCIES.md`, ADR-0004 §7. |
+| CR-010 write-timeout regression test | **PASS** | `write_timeout_drops_blocked_client_and_releases_it` (§12.4). |
+| CR-011 incoming WebSocket fairness | **PASS** | Writer-first select and a per-connection token bucket that pauses reading (TCP backpressure). Tests: `incoming_floods_are_bounded_and_fair` and `logout_and_shutdown_under_incoming_flood`. A negative control is in §12.4. |
+
+### 12.1 CR-004: timing assertions in the server integration tests
+
+**The recorded failures.** The session transcript identifies them. The
+earlier §11 said the test name was not captured; that was wrong:
+- At 07:30, during `cargo test --workspace`, `fanout_slow_client_does_not_stall_healthy_clients` failed its fps ≥ 0.9 × nominal rate assertion.
+- At 08:46, after the web and release builds, two tests failed:
+  - `stream_handshake_and_native_samples_unchanged` failed its strict no-decimation check.
+  - `source_switch_and_shutdown_under_load_with_stuck_clients` failed on "new frames". It expected `epoch == schema epoch`, while the play command had already opened a further epoch. This was a test-logic race, fixed in `dd0b1cb` with `>=`.
+
+What else was loading the host at those times is not recorded.
+
+**Inventory.** These are all the wall-clock-dependent assertions in
+`crates/telemetry-server/tests/server.rs`.
+
+| Test | Before | Now | Why the requirement is not weakened |
+|---|---|---|---|
+| `stream_handshake_and_native_samples_unchanged` | Read for exactly 3 s; expect ≥ 120 frames. | Wait for 180 frames (20 s bound). | Cadence is not this test's requirement. The benchmarks (§6) and the fanout test measure it. A slow host now delays this test instead of failing it. |
+| same | ≤ 5 % of frames decimated at 1x; 400–700 samples at 200 Hz and ≤ 75 at 20 Hz in the window. | Every block carries ≤ K samples. `decimated` is set exactly when a block represents more samples than it carries, and only when it represents more than K. Exact accounting: over every run of consecutive frames, each channel's blocks represent exactly the stored samples of that time span. | Stricter. Loss, duplication, invention, upsampling (20 Hz shown as 60 Hz) and silent thinning are all caught exactly, however late a tick is. The old window counts allowed ±25 % and depended on the host. Bit-identity of the native samples with the replay engine is unchanged. |
+| `fanout_slow_client_does_not_stall_healthy_clients` | fps ≥ 0.9 × nominal (60/30 Hz) over the elapsed time. | Received ≥ 0.9 × (frames the hub produced in the same window) − 2. Kept: source advanced > 0.8 × elapsed; ≤ 5 sequence gaps; 4408 for the slow client; 4429 at the client cap. | It still detects the failure it exists for. A fanout stall lowers what clients receive, not what the hub produces. A late ticker on a loaded host lowers both, and that is not a fanout defect. The source pacing check (0.8) is unchanged. |
+| `replay_controls_epochs_and_staleness` | Read 1.5 s after the seek. Read 1 s after resume and expect > 30 frames. | Wait (15 s bound) for ≥ 10 frames of the seek epoch, then for > 30 frames after resume. | Same checks on the same frames. Only the fixed window became an event wait. |
+| `subscribe_changes_channels_and_rate` | Read 2 s and expect ≥ 45 frames at 30 Hz. Read 0.5 s for the pong. | Wait for 45 frames at 30 Hz, then for the pong. | Same checks. |
+| `source_switch_and_shutdown_under_load_with_stuck_clients` | Three fixed reads: 1.5 s expecting > 50 frames; 1.5 s after the switch; 1 s after the burst expecting ≥ 45 frames. | Event waits for the same counts. After the switch, wait for 30 frames with `epoch ≥` the play response's epoch. | Same checks. The no-old-epoch-after-schema check and the 429 burst are unchanged. |
+| Shutdown deadlines (several tests) | < 5 s | < 5 s, unchanged | A requirement (SPEC-002 §7), not jitter: a large margin over the measured 0.02 s. |
+| New: `logout_and_shutdown_under_incoming_flood` | — | 4401 within 3 s of logout | A bound on a requirement; measured 1.2–2.3 ms. |
+
+**Scheduler jitter vs correctness.** Every remaining time bound is either a
+requirement (shutdown ≤ 5 s) or a ceiling far above the measured value.
+Every count is either exact (sample accounting, `write_timeouts == 1`,
+`slow_disconnects == 0`) or relative to what the server produced in the same
+window. Nothing is retried: `cargo test` has no retries, the Playwright
+config sets `retries: 0`, and CI has no retry wrapper.
+
+### 12.2 CR-004: repetition runs
+
+The runner is a private script. It executes the `server` integration test
+binary with `--test-threads=4` and keeps every run's full log and exit code,
+with no retries. Contention comes from 4 `sha256sum /dev/zero` CPU burners on
+the 4-thread host (2× oversubscription). The 1-minute load average reached
+10.2–11.6. The burners start 1 s before the first contention run, so early
+runs show a lower average. The tests use no random input, so there are no
+seeds; each log records the test names and results.
+
+| Code | Mode | Runs | Failed | Tests per run | Duration mean (min–max) |
+|---|---|---|---|---|---|
+| Reviewed code: `443d046` (server code identical to `897f463`; the only later commit changes a CI workflow) | normal | 30 | 0 | 17 | 12 s (12–12; 1 s resolution) |
+| same | contention | 20 | 0 | 17 | 13.2 s (13–14) |
+| Follow-up code before the closed-writer fix | normal | 30 | **1** | 20 | 16.6 s (13.5–17.0) |
+| Final follow-up code | normal | 30 | 0 | 21 | 16.7 s (16.7–17.0) |
+| same | contention | 20 | 0 | 21 | 19.0 s (18.3–19.7) |
+
+- **The original failure was not reproduced** in 50 runs of the reviewed code, 20 of them under contention. No root cause is claimed. The changes in §12.1 remove the dependence on host timing that the recorded failures show.
+- **The one failure (pre-fix run 28 of 30) was a real bug, not jitter.** `incoming_floods_are_bounded_and_fair` saw `slow_disconnects == 1`. `Hub::send` counted `TrySendError::Closed` as a slow-client disconnect: the writer task had already ended because its socket closed, but was not yet unregistered. Fixed: only `Full` counts as slow. New test: `closed_writer_is_not_counted_as_slow`. **Negative control:** with the old code it fails (`left: 1, right: 0`). The pre-fix logs are kept.
+
+### 12.3 CR-005: bind address classes
+
+`--bind` is classified before the server binds. Unusable classes are always
+refused (exit 2). The Host and Origin checks, pairing, roles and CSRF do not
+depend on the bind address.
+
+| Class | Ranges | Without `--lan` | With `--lan` |
+|---|---|---|---|
+| Loopback | 127.0.0.0/8, ::1 | default | refused (`--lan` on loopback) |
+| Unspecified (wildcard) | 0.0.0.0, :: | refused | needs its own authorization and allowed hosts (unchanged) |
+| Private | 10/8, 172.16/12, 192.168/16, fc00::/7 (ULA) | refused | allowed |
+| Link-local | 169.254/16, fe80::/10 | refused | needs `--allow-non-private-bind` |
+| Shared address space (CGNAT) | 100.64/10 | refused | needs `--allow-non-private-bind` |
+| Public | all other unicast | refused | needs `--allow-non-private-bind` |
+| IPv4-mapped IPv6 | ::ffff:0:0/96 | refused | refused (bind the IPv4 address) |
+| Multicast, broadcast | 224/4, 255.255.255.255, ff00::/8 | refused | refused |
+| Documentation, benchmarking, reserved | 192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32; 198.18/15; 0/8, 240/4, 192.0.0/24, other ::/96, fec0::/10, 64:ff9b::/96, 64:ff9b:1::/48, 100::/64 | refused | refused |
+
+`--allow-non-private-bind` without `--lan` is refused. A public, shared or
+link-local bind prints a startup warning. Address validation is not a
+firewall (`docs/OPERATIONS.md` §2, `docs/CLI.md`).
+
+### 12.4 CR-010 and CR-011: server tests and negative control
+
+**CR-010: `write_timeout_drops_blocked_client_and_releases_it`.** This is a
+real loopback TCP test. Its timing is controlled through two hooks that the
+CLI does not expose (`ServeConfig::write_timeout`, default 5 s, and
+`ServeConfig::socket_send_buffer`, default unset). The test uses a 500 ms
+write timeout, a 4 KiB server send buffer and a 4 KiB client receive buffer,
+and its client never reads. It asserts:
+- The blocked client is disconnected; `write_timeouts == 1` exactly, still 1 a second later; `slow_disconnects == 0`.
+- Its client slot is released.
+- A healthy client keeps its cadence, with no close and ≤ 5 sequence gaps, and the replay keeps advancing.
+- A new connection works afterwards (reconnect).
+- Shutdown completes within 5 s, the replay is stopped and no client is left.
+
+The drop was detected after 0.51–0.52 s (5 runs with `--nocapture`).
+
+**CR-011: select order and budget.** Previously the per-connection loop used
+a biased select with the incoming socket first. A client flooding pings or
+subscribes kept that branch ready, so its outgoing frames waited and it
+filled its own queues.
+
+The order is now writer first: reliable queue, then frame notification,
+then incoming. Incoming messages are charged against a token bucket:
+`IN_BURST` 32, `IN_RATE` 16 per second, one token per started 4 KiB, and at
+least 4 for a subscribe. Control frames are charged too. When the bucket is
+empty, the connection stops reading until it refills, so TCP backpressure
+slows the flooding client. Nothing is dropped or reordered, and no close
+code is involved. Throttling is counted in `incoming_throttled`.
+
+Unchanged: the per-message size limit, the malformed and oversized close
+codes, and epoch ordering (frames are still drained by epoch after the
+reliable queue).
+
+`incoming_floods_are_bounded_and_fair` runs a ping flooder, a subscribe
+flooder and a healthy client for 4 s plus a 1 s tail. In 5 runs with
+`--nocapture`:
+- 77,245–78,813 pings got 112 pongs each time, and 37,025–38,500 subscribes got 29 schemas. Both are within the budget (32 + 16/s × 5 s), and the pongs arrived in order. The budget ran out 101–102 times (`incoming_throttled`).
+- The hub produced 300–301 frames at 60 Hz and 150 at 30 Hz in the counting window. The pinger received 319 frames, the subscriber 300–319 and the healthy 30 Hz client 160. Clients count from connection, so their totals include frames from the 300 ms settle pause before the window.
+- `slow_disconnects` stayed 0.
+- After the flood, a malformed message closes with 4400, an oversized message gets no pong, and the client count returns to 1.
+
+`logout_and_shutdown_under_incoming_flood` (LAN mode): a logged-out
+flooding viewer is closed with 4401 within 3 s (measured 1.2–2.3 ms in 5 runs), and
+shutdown under the flood completes within 5 s.
+
+**Negative control.** With the old reader-first order and no budget, both
+flooders were closed with 4408 (`Some(4408) Some(4408)`) because their own
+outgoing queues overflowed, and the test fails. The source was then restored
+and checked with `cmp`.
+
+### 12.5 CR-009: verification on the final build
+
+On the final build (embedded build ID `aabb1247c614a88c`), case-sensitive
+counts of `lightningcss`, `MPL-2.0`, `Mozilla Public License` and
+`mozilla.org/MPL` are 0 in:
+- `target/release/simtel` and `target/debug/simtel`;
+- the CSS, JS and HTML in `web/dist`.
+
+The bundle contains `svelte` only. The lockfile has 12 MPL-2.0 packages
+(`lightningcss` 1.33.0 and its 11 platform packages), all dev-only. No Rust
+crate has an MPL license.
+
+The candidate's CSS contained `--lightningcss-light: ;--lightningcss-dark:initial`,
+generated by the minifier when it lowers the CSS `color-scheme` declaration.
+The declaration was removed; the meta tag already set the dark scheme. In a
+matrix of fresh Chromium and WebKit contexts under light and dark
+preferences, the meta tag alone gives the dark scheme in both engines.
+Without it (and without the CSS declaration), a light preference gives the
+light scheme. `expectDarkScheme` in the e2e tests asserts this.
+
+**Negative control for the `dist/` scan.** Appending
+`:root{--lightningcss-dark:initial}` to the built CSS makes
+`node scripts/licenses.mjs` exit 1. Restoring the file makes it exit 0.

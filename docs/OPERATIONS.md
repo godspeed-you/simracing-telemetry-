@@ -66,6 +66,12 @@ simtel serve --lan --bind 192.168.1.20:8080 [--allowed-host rig.local:8080] [--b
 - The `Host` and `Origin` headers must match the bind address or an `--allowed-host` name exactly, including the port. This defends against DNS rebinding. No CORS headers are ever sent.
 - Binding to all interfaces (`0.0.0.0` / `::`) is refused. The exception is `--allow-wildcard-bind` together with at least one `--allowed-host`; the server then warns at startup.
 - Without `--lan`, any non-loopback bind is refused.
+- **Which addresses `--lan` accepts.** Private LAN addresses only: IPv4 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and IPv6 unique-local `fc00::/7` (typically `fd…`).
+  - Public (globally routable) addresses, the provider-shared range `100.64.0.0/10` (CGNAT) and link-local addresses (`169.254.0.0/16`, `fe80::/10`) are refused unless you add `--allow-non-private-bind`. That flag only works together with `--lan`, and the server then warns at startup.
+  - Multicast, broadcast, documentation, benchmarking and other reserved addresses are always refused.
+  - IPv4-mapped IPv6 addresses (`::ffff:192.168.1.20`) are refused. Write the IPv4 form instead.
+  - The check runs before any socket is opened. It works the same on Linux and Windows.
+- **The address check is not a firewall.** It catches typos and accidental exposure. It does not know which networks the host is attached to, whether a "private" network is shared with others (guest Wi-Fi, office, VPN), or what your router forwards. A private bind address does not make the server unreachable from elsewhere. Restrict the port with the host firewall where that matters.
 - The server never opens firewall ports, uses UPnP or installs a service. If the host firewall blocks the port, opening it is the owner's deliberate action.
 
 **Plain HTTP warning.** LAN mode without TLS prints:
@@ -133,7 +139,7 @@ The server opens the store read-only and never holds the writer lock.
 - sample counts and per-channel observed rates,
 - frames per publish rate and decimated blocks,
 - clients with queue high-water and frames replaced,
-- rejects, slow-client disconnects (queue overflow, 4408) and write timeouts (socket blocked for 5 s), source reconnects,
+- rejects, slow-client disconnects (queue overflow, 4408), write timeouts (socket blocked for 5 s) and incoming throttling (a client sending faster than its message budget), source reconnects,
 - last frame age, process CPU and RSS.
 
 The dashboard's **Data quality** widget shows what this browser sees: received frames/s against the requested rate, render fps and frame-time p95, decimated blocks and replaced frames, transfer rate, ingest→render latency with its uncertainty, and per channel the native and observed rate, valid/invalid/gap counts and sample age.
@@ -148,6 +154,8 @@ The server logs aggregate counters only, never per frame. Runtime log lines cont
 |---|---|
 | `binding to non-loopback address … requires --lan` | LAN access is opt-in; add `--lan` |
 | `--lan needs a LAN interface address in --bind` | LAN mode with a loopback bind; use the interface address |
+| `… is a public (globally routable) address, not a private LAN address …` | the bind address is public, CGNAT or link-local; use the host's private LAN address, or add `--allow-non-private-bind` deliberately (with a firewall) |
+| `… cannot be used as a listen address` | multicast, broadcast, documentation, reserved or IPv4-mapped address; use a unicast interface address (IPv4 form) |
 | HTTP 403 `forbidden_host` | URL host not in the allowed list; add `--allowed-host NAME:PORT` |
 | “Disconnected — reconnecting automatically…” | server stopped or network lost; the client retries with 0.5–15 s backoff |
 | “… (server client limit reached)” | more than `--max-clients` streaming tabs |

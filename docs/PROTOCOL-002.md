@@ -103,7 +103,17 @@ close frame and counted in `write_timeouts`.
 | `ping` | `nonce` (u32): used for clock-offset estimation and latency |
 
 Unknown `type`, malformed JSON, binary messages from the client or oversize
-messages: close 4400 (`bad_message`).
+messages: close 4400 (`bad_message`). The 64 KiB limit is enforced by the
+transport (frame and message size) before a message is parsed.
+
+**Incoming budget.** Each connection may send a burst of 32 tokens' worth of
+messages, refilled at 16 tokens/s. A message costs one token per started
+4 KiB (at least one); a `subscribe` costs at least four. When the budget is
+exhausted the server stops reading from that connection until it has
+refilled. Messages are then processed late, in order; none is dropped and the
+connection is not closed. Outgoing data (frames, state, pongs) continues
+meanwhile. The dashboard sends a ping every 5 s and a subscribe only when its
+channel set changes, far below the budget.
 
 ### Close codes
 
@@ -261,7 +271,8 @@ observed rate of up to 256 channels: samples per source second over the last
 frames sent, frames replaced, reliable high-water, connected seconds),
 `client_limit`, `clients_rejected`, `slow_disconnects` (reliable queue full,
 close 4408), `write_timeouts` (a socket write blocked for 5 s; the client is
-dropped without a close frame), `control_rejects` (`busy`, `stale_epoch`,
+dropped without a close frame), `incoming_throttled` (times a connection's
+incoming budget ran out and reading paused), `control_rejects` (`busy`, `stale_epoch`,
 `other`), `source_reconnects`, `stop_timeouts`, `pairing_failures`,
 `auth_sessions`, `last_frame_age_ms`, `process` (`rss_bytes`, `cpu_seconds`;
 Linux `/proc/self`, `null` elsewhere). Nothing is logged per frame.
@@ -273,6 +284,7 @@ Linux `/proc/self`, `null` elsewhere). Nothing is logged per frame.
 | streaming clients | 8 | `--max-clients` | 1..=64 |
 | channels per subscription | 256 | `--max-channels` | 1..=256 |
 | JSON body / client WS message | 64 KiB | — | fixed |
+| client WS message budget | burst 32, 16/s | — | fixed (see §2) |
 | server WS message | 1 MiB | — | fixed |
 | replaceable frame slot | 2 | — | fixed |
 | reliable queue | 32 | — | fixed |
