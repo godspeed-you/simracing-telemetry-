@@ -101,7 +101,18 @@ The only change outside `research/` and `docs/` is `Cargo.toml`
 
 ### 4.1 Audit result
 
-To be completed after the research commit (the audit must include it).
+Run on 2026-12-11 after the research commit `91a5331`, with `/usr/bin/grep`
+(not the shell wrapper):
+
+| Scope | Result |
+|---|---|
+| 51 files of the research commit | 5 hits: `MoTec.7z` (archive name, pre-existing line in STATE.md) and `.simracing-inputs` (default private input directory in `research/README.md`, `common.py`, `corpus.py`) |
+| all 527 blobs reachable from all refs | 34 blobs with hits, all `MoTec.7z` and/or `.simracing-inputs`; both names are published since SPEC-001 (`MOTEC-INVENTORY.md`, `SPEC-001.md`, `DATA-INPUTS.md`, `prompts/IMPLEMENT-002.md`) |
+| all commit messages | 0 hits |
+
+No LD file name, relative path, header date or time, home path or e-mail
+part occurs in any blob or commit message. The audit is repeated on the
+final commit before push.
 
 ## 5. Deviations and corrections during the study
 
