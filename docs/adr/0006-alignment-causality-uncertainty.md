@@ -163,3 +163,40 @@ Causal output is sparser than offline output: unavailable spans appear on
 long straights beyond the horizon and before the first confirmed anchor.
 This is intended; the UI states why. Live provisional values are not
 expected to equal the final offline values.
+
+## Amendment 1 (implementation, before first release): localization guard
+
+Status: implemented as part of `anchors-1` (the rule set has not been
+released, so the version name is unchanged). It is an additional
+conservative rejection, not a relaxation; it is recorded here for the
+acceptance review.
+
+Finding. A seed search over 199 generated closed tracks (S07 settings,
+`crates/telemetry-analysis/tests/evidence_sweep.rs`) found anchored
+errors of 17.7 m and 24.4 m with the accepted parameters on two tracks.
+Root cause: a long constant-radius arc (≈ 570 m, R ≈ 211 m) is longer
+than the ±150 m correlation window, so the window is featureless and the
+(uncentred) correlation is ≈ 1.0 at every shift; the refinement slid
+38 m. The research tracks contain no such arc.
+
+Rule. A refinement is rejected (`flat`) when the best shift lies at the
+edge of the ±40 m search range, or when any shift at least 10 m away from
+the best correlates within 0.002 of the best (flat peak). The anchor is
+then not used; the segment is bridged by the neighbouring pairs (anchored
+interpolation) or, live, by the provisional horizon.
+
+Result. Over the same 199 tracks the accepted parameters now give a
+maximum anchored error of 3.1 m (worst RMS 1.18 m); the research fixture
+gates (R01) are unchanged. The negative control (plateau locator,
+correlation 0.8, no spacing/ambiguity/localization guard) reproduces
+81.9 m and 93.0 m mis-associations on generated tracks 152 and 66, which
+the accepted parameters refuse.
+
+Measured consequence (not a parameter change). On the research tracks
+the live output is available for 27.1 % (6.7 km class) and 23.5 %
+(22 km class) of the lap; the rest is unavailable until the next anchor
+is confirmed (≈ 195-202 m after it), after which corrections make the
+final output 100 % anchored. Synthetic provisional error grows from RMS
+1.34 m (max 3.86 m) at 200-300 m since the last pair to RMS 3.17 m
+(max 5.42 m) at 800-900 m. The horizon stays at the specified 300 m; a
+longer horizon would need an owner decision and real-data evidence.

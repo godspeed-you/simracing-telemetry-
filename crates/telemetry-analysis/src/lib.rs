@@ -8,11 +8,17 @@
 //! Nothing here validates real track position or timing. "Anchored" means
 //! "matched curvature features", not a verified position.
 
+pub mod align;
+pub mod anchors;
+pub mod curvature;
 pub mod intervals;
+pub mod metrics;
 pub mod odometer;
+pub mod reference;
 pub mod relations;
 pub mod roles;
 pub mod series;
+pub mod synth;
 
 use serde::{Deserialize, Serialize};
 
