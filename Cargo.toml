@@ -5,6 +5,7 @@ members = [
     "crates/telemetry-motec",
     "crates/telemetry-inventory",
     "crates/telemetry-storage",
+    "crates/telemetry-analysis",
     "crates/telemetry-replay",
     "crates/telemetry-acevo",
     "crates/telemetry-server",
@@ -25,6 +26,7 @@ telemetry-core = { path = "crates/telemetry-core" }
 telemetry-motec = { path = "crates/telemetry-motec" }
 telemetry-inventory = { path = "crates/telemetry-inventory" }
 telemetry-storage = { path = "crates/telemetry-storage" }
+telemetry-analysis = { path = "crates/telemetry-analysis" }
 telemetry-replay = { path = "crates/telemetry-replay" }
 telemetry-acevo = { path = "crates/telemetry-acevo" }
 telemetry-server = { path = "crates/telemetry-server" }
