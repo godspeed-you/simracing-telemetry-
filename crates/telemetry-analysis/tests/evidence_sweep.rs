@@ -163,3 +163,80 @@ fn provisional_error_and_live_availability() {
         );
     }
 }
+
+#[test]
+#[ignore]
+fn flat_policy_sweep() {
+    // ADR-0006 amendment 1: reject flat refinements vs keep the centroid
+    // pair, on S07 of the research tracks and 199 generated tracks.
+    use telemetry_analysis::align::Emit;
+    use telemetry_analysis::synth::research_tracks;
+    let (rs, cs) = s07();
+    let reject = Params::default();
+    let mut fb = Params::default();
+    fb.anchors.loc_centroid_fallback = true;
+    let mut tracks = research_tracks().to_vec();
+    tracks.extend((1..200u64).map(|s| make_track(true, s, 12, 300.0)));
+    let mut agg = [(0.0f64, 0.0f64, 0usize, 0.0f64); 2];
+    for (ti, track) in tracks.iter().enumerate() {
+        let rl = simulate(track, &rs);
+        let cl = simulate(track, &cs);
+        for (k, p) in [&reject, &fb].into_iter().enumerate() {
+            let r = build_ref(&rl, p);
+            let (pts, ev) = run(&cl, r.clone(), p, None, true);
+            let s = score(
+                &rl,
+                &r,
+                &cl,
+                &pts,
+                &[Quality::Anchored],
+                cl.t_line0_ns,
+                cl.t_line1_ns,
+            );
+            let acc = ev
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Emit::Match {
+                            outcome: telemetry_analysis::align::MatchOutcome::Accepted { .. },
+                            ..
+                        }
+                    )
+                })
+                .count();
+            agg[k].0 = agg[k].0.max(s.max);
+            agg[k].1 = agg[k].1.max(s.rms);
+            agg[k].2 += acc;
+            agg[k].3 += s.rms;
+            if ti < 2 {
+                println!(
+                    "{} {}: rms {:.3} max {:.3} anchors {acc}",
+                    track.name,
+                    ["reject", "centroid"][k],
+                    s.rms,
+                    s.max
+                );
+            }
+            if s.max > 3.5 {
+                println!(
+                    "  {} {}: max {:.2} rms {:.2}",
+                    track.name,
+                    ["reject", "centroid"][k],
+                    s.max,
+                    s.rms
+                );
+            }
+        }
+    }
+    for (k, a) in agg.iter().enumerate() {
+        println!(
+            "{}: worst max {:.2} m, worst rms {:.3} m, mean rms {:.3} m, anchors {}",
+            ["reject", "centroid"][k],
+            a.0,
+            a.1,
+            a.3 / tracks.len() as f64,
+            a.2
+        );
+    }
+}

@@ -544,3 +544,51 @@ fn overlays_are_independent() {
         assert_eq!(multi[k], single, "slot {k}");
     }
 }
+
+#[test]
+fn end_boundary_on_a_sample_keeps_the_interval_result() {
+    // A boundary exactly at a SPEED sample time (file-end boundaries are):
+    // the next run's start point has the same timestamp. `fold_run` keeps
+    // the interval's own final point; `fold` documents the replacement.
+    use telemetry_analysis::align::{fold_run, run_at};
+    let p = Params::default();
+    let track = &research_tracks()[0];
+    let rl = simulate(track, &Default::default());
+    let cl = simulate(
+        track,
+        &telemetry_analysis::synth::Sim {
+            pert: telemetry_analysis::synth::Perturbation::research(),
+            ..Default::default()
+        },
+    );
+    let r = build_ref(&rl, &p);
+    let sp = cl.ch("SPEED");
+    let k = sp.t_ns.partition_point(|&t| t < cl.t_line1_ns);
+    let t_end = sp.t_ns[k];
+    let mut c = Comparator::new(p.clone(), vec![r], vec![cl.t_line0_ns, t_end], None);
+    let mut ev = Vec::new();
+    drive(
+        &mut c,
+        Streams {
+            speed: sp,
+            yaw: Some(cl.ch("ROTY")),
+            gear: None,
+            fuel: None,
+        },
+        0,
+        i64::MAX,
+        &mut ev,
+    );
+    c.finish(false, &mut ev);
+    let run = run_at(&ev, cl.t_line0_ns).unwrap();
+    let own = fold_run(&ev, 1, run).remove(0);
+    let last = own.iter().rfind(|q| q.t_ns <= t_end).unwrap();
+    assert_eq!(last.t_ns, t_end);
+    let d = last.delta_s.unwrap();
+    let truth = (t_end - cl.t_line0_ns) as f64 * 1e-9 - rl.lap_time;
+    println!("final delta {d:.4} vs {truth:.4}");
+    assert!((d - truth).abs() < 0.02);
+    let all = fold(&ev, 1).remove(0);
+    let replaced = all.iter().find(|q| q.t_ns == t_end).unwrap();
+    assert_eq!(replaced.d_m, 0.0, "the next run's start point (documented)");
+}

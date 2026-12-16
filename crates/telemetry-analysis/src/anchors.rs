@@ -41,6 +41,10 @@ pub struct AnchorParams {
     pub loc_shift_m: f64,
     /// ... must correlate at least this much worse.
     pub loc_margin: f64,
+    /// On a flat (non-localized) refinement, keep the unrefined centroid
+    /// pair (still subject to the correlation and spacing guards) instead
+    /// of rejecting the anchor. ADR-0006 amendment 1.
+    pub loc_centroid_fallback: bool,
 }
 
 impl Default for AnchorParams {
@@ -62,6 +66,7 @@ impl Default for AnchorParams {
             loc_guard: true,
             loc_shift_m: 10.0,
             loc_margin: 0.002,
+            loc_centroid_fallback: false,
         }
     }
 }
@@ -215,6 +220,8 @@ pub struct Refined {
     pub sharpness: f64,
     /// The best shift is at the edge of the search range.
     pub at_edge: bool,
+    /// Correlation without shift (centroid against centroid).
+    pub corr0: f64,
 }
 
 /// Cross-correlate the reference window around `ref_cell` with current
@@ -275,6 +282,10 @@ pub fn refine(
         corr,
         sharpness: corr - second,
         at_edge: sh.unsigned_abs() as usize == s,
+        corr0: curve
+            .iter()
+            .find(|(x, _)| *x == 0)
+            .map_or(f64::NAN, |c| c.1),
     })
 }
 

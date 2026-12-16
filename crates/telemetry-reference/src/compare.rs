@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use telemetry_analysis::align::{
     CmpPoint, Comparator, Emit, MatchOutcome, Pair, PairKind, Params, Streams, drive, final_pairs,
-    fold,
+    fold_run, run_at,
 };
 use telemetry_analysis::intervals::Interval;
 use telemetry_analysis::metrics::{Analysis, CurrentInputs, Thresholds, analyse, delta_resolution};
@@ -362,19 +362,30 @@ pub fn compare(lib: &mut Library, req: &Request) -> Result<Report> {
         // one second past the end so a boundary there is resolved
         drive(&mut c, streams, 0, iv.end.t_ns + 1_000_000_000, &mut ev);
         c.finish(end_crossing, &mut ev);
-        folded = fold(&ev, active.len())
-            .into_iter()
-            .map(|v| {
-                v.into_iter()
-                    .filter(|p| p.t_ns > t_start && p.t_ns <= iv.end.t_ns)
-                    .collect()
-            })
-            .collect();
-        run_pairs = final_pairs(&ev)
-            .into_iter()
-            .next()
-            .map(|(_, p)| p)
-            .unwrap_or_default();
+        // the interval's run only: a run starting at the end boundary must
+        // not replace the interval's final point
+        let run = run_at(&ev, t_start);
+        if let Some(run) = run {
+            folded = fold_run(&ev, active.len(), run)
+                .into_iter()
+                .map(|v| {
+                    v.into_iter()
+                        .filter(|p| p.t_ns > t_start && p.t_ns <= iv.end.t_ns)
+                        .collect()
+                })
+                .collect();
+            run_pairs = final_pairs(&ev)
+                .into_iter()
+                .find(|(r, _)| *r == run)
+                .map(|(_, p)| p)
+                .unwrap_or_default();
+            ev.retain(|e| match e {
+                Emit::Match { run: r, .. }
+                | Emit::Correction { run: r, .. }
+                | Emit::Point { run: r, .. } => *r == run,
+                _ => true,
+            });
+        }
     }
     let cur_inp = CurrentInputs {
         speed,

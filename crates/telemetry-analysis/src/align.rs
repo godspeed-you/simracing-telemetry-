@@ -258,6 +258,8 @@ pub enum MatchOutcome {
         corr: f64,
         /// Current distance when the match was confirmed.
         at_m: f64,
+        /// False when the centroid pair was kept (flat refinement).
+        refined: bool,
     },
     NoCandidate {
         cur_m: f64,
@@ -463,11 +465,19 @@ impl Slot {
         let Some(rf) = refine(&r.smooth, nearest.cell, &track.grid.smooth, cell, ap) else {
             return MatchOutcome::Window { cur_m: xc };
         };
+        let mut rf = rf;
+        let mut refined = true;
         if ap.loc_guard && (rf.at_edge || rf.sharpness < ap.loc_margin) {
-            return MatchOutcome::Flat {
-                cur_m: xc,
-                sharpness: rf.sharpness,
-            };
+            if !ap.loc_centroid_fallback {
+                return MatchOutcome::Flat {
+                    cur_m: xc,
+                    sharpness: rf.sharpness,
+                };
+            }
+            // the refinement is uninformative: keep the centroid pair
+            rf.cur_m = xc;
+            rf.corr = rf.corr0;
+            refined = false;
         }
         if rf.corr < ap.min_corr {
             return MatchOutcome::LowCorrelation {
@@ -494,6 +504,7 @@ impl Slot {
             ref_m: nearest.pos_m,
             corr: rf.corr,
             at_m: at,
+            refined,
         }
     }
 
@@ -1043,8 +1054,27 @@ fn correction(
 
 /// Fold emitted events into the final per-slot series (points replaced by
 /// later corrections of the same run). This is how both offline results and
-/// the final state of a replay are defined.
+/// the final state of a replay are defined. At a boundary that coincides
+/// with a sample, the next run's start point replaces the previous run's
+/// end point; use [`fold_run`] for one run's complete result.
 pub fn fold(events: &[Emit], slots: usize) -> Vec<Vec<CmpPoint>> {
+    fold_filtered(events, slots, None)
+}
+
+/// [`fold`] restricted to the events of one run (offline interval results).
+pub fn fold_run(events: &[Emit], slots: usize, run: u32) -> Vec<Vec<CmpPoint>> {
+    fold_filtered(events, slots, Some(run))
+}
+
+/// Run number of the first run that started at or after `t_ns`.
+pub fn run_at(events: &[Emit], t_ns: i64) -> Option<u32> {
+    events.iter().find_map(|e| match e {
+        Emit::RunStart { t_ns: t, run } if *t >= t_ns => Some(*run),
+        _ => None,
+    })
+}
+
+fn fold_filtered(events: &[Emit], slots: usize, only: Option<u32>) -> Vec<Vec<CmpPoint>> {
     let mut outs: Vec<Vec<CmpPoint>> = vec![Vec::new(); slots];
     // newest applied revision per (run, slot): stale or repeated
     // corrections are ignored, so folding is idempotent and ordered
@@ -1052,7 +1082,10 @@ pub fn fold(events: &[Emit], slots: usize) -> Vec<Vec<CmpPoint>> {
         std::collections::HashMap::new();
     for e in events {
         match e {
-            Emit::Point { slot, point, .. } => {
+            Emit::Point { slot, point, run } => {
+                if only.is_some_and(|r| r != *run) {
+                    continue;
+                }
                 let v = &mut outs[*slot];
                 match v.last() {
                     Some(l) if l.t_ns == point.t_ns => {
@@ -1064,6 +1097,9 @@ pub fn fold(events: &[Emit], slots: usize) -> Vec<Vec<CmpPoint>> {
                 }
             }
             Emit::Correction { run, correction: c } => {
+                if only.is_some_and(|r| r != *run) {
+                    continue;
+                }
                 let rev = applied.entry((*run, c.slot)).or_insert(0);
                 if c.revision <= *rev {
                     continue;
