@@ -73,6 +73,18 @@ impl Quality {
         self as u8
     }
 
+    /// Stable machine key (the serde name).
+    pub fn key(self) -> &'static str {
+        match self {
+            Quality::Unavailable => "unavailable",
+            Quality::Provisional => "provisional",
+            Quality::Anchored => "anchored",
+            Quality::Normalized => "normalized",
+            Quality::DistanceOnly => "distance_only",
+            Quality::Position => "position",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Quality::Unavailable => "unavailable",

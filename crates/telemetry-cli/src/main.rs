@@ -17,6 +17,7 @@ macro_rules! outln {
 }
 
 mod metrics;
+mod refcmd;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::json;
@@ -168,6 +169,76 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = Profile::Small)]
         profile: Profile,
     },
+    /// Migrate a v0.0.2 store (catalog 1) to catalog 2 (explicit, transactional)
+    Migrate {
+        #[command(flatten)]
+        store: WriteStoreArg,
+        /// Copy the v1 catalog into this directory first (rollback = restore it)
+        #[arg(long)]
+        backup: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Index relations and interval facts of sessions (default: all)
+    Analyze {
+        sessions: Vec<String>,
+        #[command(flatten)]
+        store: WriteStoreArg,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show classified intervals (laps-1) with their reasons
+    Intervals {
+        session: Option<String>,
+        #[command(flatten)]
+        store: StoreArg,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show recording relations and families (overlap-1)
+    Relations {
+        #[command(flatten)]
+        store: StoreArg,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show or assign the layout identity of a session
+    Layout {
+        #[command(subcommand)]
+        op: refcmd::LayoutOp,
+    },
+    /// Owner overrides of recording families
+    Family {
+        #[command(subcommand)]
+        op: refcmd::FamilyOp,
+    },
+    /// Create, list, retire, validate and select references
+    Reference {
+        #[command(subcommand)]
+        op: refcmd::RefOp,
+    },
+    /// Offline comparison of one interval with 1-4 references; writes a report
+    Compare {
+        session: String,
+        /// Interval key of the current session (see `simtel intervals`)
+        interval: String,
+        /// Reference ID (repeat: primary first, then up to three overlays)
+        #[arg(long = "ref", required = true)]
+        refs: Vec<String>,
+        /// Partial inspection: current start, seconds since recording start
+        #[arg(long)]
+        partial_start: Option<f64>,
+        /// Output directory (report.json, traces.csv, events.csv)
+        #[arg(long)]
+        out: PathBuf,
+        #[command(flatten)]
+        store: WriteStoreArg,
+    },
+    /// Derived cache statistics and cleanup
+    Cache {
+        #[command(subcommand)]
+        op: refcmd::CacheOp,
+    },
     /// Record raw shared-memory regions (Windows; ABI unverified)
     RawRecord {
         /// Recorder config JSON (regions, counter offsets); see docs/ACEVO-ABI.md
@@ -196,6 +267,9 @@ enum Profile {
     Representative,
     /// Export-shaped channel names for dashboard tests (SPEC-002), 120 s
     Dashboard,
+    /// Four laps of a 5.2 km synthetic circuit with LDX markers and a
+    /// respawn in the last lap (SPEC-003 reference tests), ~406 s
+    Laps,
 }
 
 #[derive(Args, Debug)]
@@ -216,6 +290,13 @@ struct ImportArgs {
     simulator_build: Option<String>,
     #[arg(long)]
     layout: Option<String>,
+    /// Record the parent folder names (`<car>/<layout>/file.ld`) as layout
+    /// evidence (names only, never the path)
+    #[arg(long)]
+    layout_from_folder: bool,
+    /// Skip the post-import analysis (relations index, interval facts)
+    #[arg(long)]
+    no_analyze: bool,
     /// Mapping rules JSON (see docs/CLI.md)
     #[arg(long)]
     mapping: Option<PathBuf>,
@@ -506,7 +587,14 @@ fn cmd_import(a: ImportArgs) -> CliResult<()> {
     };
     let mut st = open_store(&a.store)?;
     let t = Instant::now();
-    let out = st.insert_session(&session).map_err(|e| e.to_string())?;
+    let evidence = if a.layout_from_folder {
+        refcmd::folder_evidence(&a.file)
+    } else {
+        telemetry_storage::ImportEvidence::default()
+    };
+    let out = st
+        .insert_session_with(&session, &evidence)
+        .map_err(|e| e.to_string())?;
     // Damaged sessions were already reported when the store was opened.
     let mut rec = st.take_recovery_report();
     rec.damaged_sessions.clear();
@@ -525,7 +613,13 @@ fn cmd_import(a: ImportArgs) -> CliResult<()> {
         "synthetic": m.source.synthetic,
         "store_ms": t.elapsed().as_millis(),
         "notes": m.notes,
+        "layout_folder": evidence.layout_folder,
     });
+    let analysis = (!a.no_analyze).then(|| refcmd::post_import(st, out.id().as_str()));
+    let mut report = report;
+    if let Some(an) = &analysis {
+        report["analysis"] = an.clone();
+    }
     if a.json {
         outln!(
             "{}",
@@ -548,6 +642,9 @@ fn cmd_import(a: ImportArgs) -> CliResult<()> {
         );
         for n in &m.notes {
             outln!("  note: {n}");
+        }
+        if let Some(an) = &analysis {
+            outln!("  analysis: {an}");
         }
     }
     Ok(())
@@ -1505,6 +1602,10 @@ fn run() -> CliResult<bool> {
                     telemetry_motec::synth::SynthProfile::REPRESENTATIVE,
                 ),
                 Profile::Dashboard => telemetry_motec::synth::generate_dashboard(120, 40),
+                Profile::Laps => {
+                    let s = telemetry_reference::synthld::default_session();
+                    (s.ld, s.ldx)
+                }
             };
             let ldx_path = out.with_extension("ldx");
             for (path, b) in [(&out, &ld), (&ldx_path, &ldx)] {
@@ -1525,6 +1626,34 @@ fn run() -> CliResult<bool> {
             max_mib,
         } => cmd_raw_record(&config, &out, hz, seconds, max_mib)?,
         Cmd::RawInspect { file, json } => return cmd_raw_inspect(&file, json),
+        Cmd::Migrate {
+            store,
+            backup,
+            json,
+        } => refcmd::migrate(&store, backup.as_deref(), json)?,
+        Cmd::Analyze {
+            sessions,
+            store,
+            json,
+        } => refcmd::analyze(&sessions, &store, json)?,
+        Cmd::Intervals {
+            session,
+            store,
+            json,
+        } => refcmd::intervals(session.as_deref(), &store, json)?,
+        Cmd::Relations { store, json } => refcmd::relations(&store, json)?,
+        Cmd::Layout { op } => refcmd::layout(op)?,
+        Cmd::Family { op } => refcmd::family(op)?,
+        Cmd::Reference { op } => refcmd::reference(op)?,
+        Cmd::Compare {
+            session,
+            interval,
+            refs,
+            partial_start,
+            out,
+            store,
+        } => refcmd::compare_cmd(&session, &interval, &refs, partial_start, &out, &store)?,
+        Cmd::Cache { op } => refcmd::cache(op)?,
     }
     Ok(true)
 }

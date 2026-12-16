@@ -1286,9 +1286,11 @@ dependencies = [
  "serde",
  "serde_json",
  "telemetry-acevo",
+ "telemetry-analysis",
  "telemetry-core",
  "telemetry-inventory",
  "telemetry-motec",
+ "telemetry-reference",
  "telemetry-replay",
  "telemetry-server",
  "telemetry-storage",
@@ -1324,6 +1326,19 @@ dependencies = [
  "serde",
  "serde_json",
  "telemetry-core",
+]
+
+[[package]]
+name = "telemetry-reference"
+version = "0.0.2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "telemetry-analysis",
+ "telemetry-core",
+ "telemetry-motec",
+ "telemetry-storage",
 ]
 
 [[package]]
