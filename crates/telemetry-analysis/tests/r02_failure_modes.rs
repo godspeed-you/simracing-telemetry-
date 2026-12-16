@@ -703,9 +703,17 @@ fn s03_event_differences_preserved_within_2m() {
         );
         assert!(n > 20 && big >= 3);
         // segment times add up to the lap delta and are all available
-        let total: f64 = a.segments.iter().map(|g| g.diff_s.expect("segment available")).sum();
+        let total: f64 = a
+            .segments
+            .iter()
+            .map(|g| g.diff_s.expect("segment available"))
+            .sum();
         let lap_delta = cl.lap_time - rl.lap_time;
-        println!("{}: {} segments, sum of differences {total:.4} s vs lap delta {lap_delta:.4} s", track.name, a.segments.len());
+        println!(
+            "{}: {} segments, sum of differences {total:.4} s vs lap delta {lap_delta:.4} s",
+            track.name,
+            a.segments.len()
+        );
         assert!((total - lap_delta).abs() < 0.002);
         assert!(worst < 2.0, "event difference error {worst}");
     }

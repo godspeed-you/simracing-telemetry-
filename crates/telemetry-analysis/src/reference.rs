@@ -1,7 +1,7 @@
 //! Reference laps: the precomputed side of a comparison (ADR-0005 §5).
 //!
 //! A reference is built from one interval of a stored session with the
-//! same [`Track`](crate::align::Track) machinery as the current run, so
+//! same [`Track`] machinery as the current run, so
 //! both sides use identical odometer, curvature and anchor rules. It keeps
 //! native samples only (no resampling) plus the derived odometer, grid and
 //! anchors. Memory is accounted and bounded (≤ 2 MiB by default).
