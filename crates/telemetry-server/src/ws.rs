@@ -2,8 +2,11 @@
 //! (`docs/PROTOCOL-002.md` §2).
 
 use crate::auth::{Role, TokenHash};
+use crate::comparison::encode_cmp;
 use crate::hub::{CLOSE_SHUTDOWN, ClientHandle, Hub, RATE_HZ, RELIABLE_QUEUE};
-use crate::protocol::{K_PER_FRAME, MAX_MESSAGE, PROTOCOL_VERSION, encode_frame};
+use crate::protocol::{
+    K_PER_FRAME, MAX_MESSAGE, PROTOCOL_VERSION, SUPPORTED_PROTOCOLS, encode_frame,
+};
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -73,6 +76,9 @@ struct Hello {
     rate_hz: Option<u16>,
     #[serde(default)]
     channels: Option<Vec<String>>,
+    /// Protocol 2 only: receive the comparison stream (ADR-0007).
+    #[serde(default)]
+    comparison: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +89,8 @@ enum ClientMsg {
         channels: Option<Vec<String>>,
         #[serde(default)]
         rate_hz: Option<u16>,
+        #[serde(default)]
+        comparison: Option<bool>,
     },
     Ping {
         nonce: u32,
@@ -130,7 +138,7 @@ async fn close(mut ws: WebSocket, code: u16, reason: &'static str) {
 }
 
 async fn error_close(mut ws: WebSocket, code: u16, err: &str, msg: &str) {
-    let body = serde_json::json!({"type":"error","code":err,"message":msg,"fatal":true,"supported":[PROTOCOL_VERSION]});
+    let body = serde_json::json!({"type":"error","code":err,"message":msg,"fatal":true,"supported":SUPPORTED_PROTOCOLS});
     let _ = tokio::time::timeout(
         WRITE_TIMEOUT,
         ws.send(Message::Text(body.to_string().into())),
@@ -162,22 +170,31 @@ pub async fn run(
     let Some(hello) = hello.filter(|h| h.kind == "hello") else {
         return error_close(ws, 4400, "bad_message", "expected hello").await;
     };
-    if !hello.protocols.contains(&u32::from(PROTOCOL_VERSION)) {
+    // Highest common version (ADR-0007 §1).
+    let Some(protocol) = SUPPORTED_PROTOCOLS
+        .iter()
+        .copied()
+        .find(|v| hello.protocols.contains(&u32::from(*v)))
+    else {
         return error_close(
             ws,
             4406,
             "unsupported_protocol",
-            "this server speaks protocol 1; reload the dashboard",
+            "this server speaks protocols 2 and 1; reload the dashboard",
         )
         .await;
+    };
+    if hello.comparison.is_some() && protocol < 2 {
+        return error_close(ws, 4400, "bad_message", "comparison needs protocol 2").await;
     }
+    let comparison = hello.comparison.unwrap_or(false);
     let rate = hello.rate_hz.unwrap_or(60);
     if !RATE_HZ.contains(&rate) || !valid_ids(&hello.channels, hub.limits.max_channels) {
         return error_close(ws, 4400, "bad_message", "invalid rate or channel list").await;
     }
-    let welcome = serde_json::json!({
+    let mut welcome = serde_json::json!({
         "type": "welcome",
-        "protocol": PROTOCOL_VERSION,
+        "protocol": protocol,
         "build_id": build_id,
         "role": role,
         "rate_hz": rate,
@@ -189,12 +206,21 @@ pub async fn run(
             "reliable_queue": RELIABLE_QUEUE,
         },
     });
+    if protocol >= 2 {
+        welcome["comparison"] = serde_json::json!(comparison);
+        welcome["limits"]["max_references"] = serde_json::json!(crate::comparison::MAX_SLOTS);
+        welcome["limits"]["max_points_per_slot_block"] =
+            serde_json::json!(crate::comparison::K_CMP);
+    }
+    let _ = PROTOCOL_VERSION;
     let handle = match hub.register(
         rate,
         role,
         session,
         hello.channels,
         Arc::from(welcome.to_string().as_str()),
+        protocol,
+        comparison,
     ) {
         Ok(h) => h,
         Err(_) => {
@@ -270,6 +296,22 @@ async fn serve(mut ws: WebSocket, hub: &Arc<Hub>, mut h: ClientHandle) {
                     }
                     let n = encode_frame(&f, &subs, &mut buf);
                     debug_assert!(n <= MAX_MESSAGE);
+                    // v2 telemetry frames: identical layout, version byte 2
+                    buf[0] = h.protocol;
+                    if !send(&mut ws, hub, Message::Binary(buf.clone().into())).await {
+                        return;
+                    }
+                    h.slot.sent_frames.fetch_add(1, Ordering::Relaxed);
+                }
+                while let Some(f) = h.slot.pop_cmp_frame() {
+                    if closing(&h) {
+                        break;
+                    }
+                    if f.epoch != epoch {
+                        continue;
+                    }
+                    let n = encode_cmp(&f, &mut buf);
+                    debug_assert!(n <= MAX_MESSAGE);
                     if !send(&mut ws, hub, Message::Binary(buf.clone().into())).await {
                         return;
                     }
@@ -286,11 +328,11 @@ async fn serve(mut ws: WebSocket, hub: &Arc<Hub>, mut h: ClientHandle) {
                             return close(ws, 4400, "bad message").await;
                         }
                         match serde_json::from_str::<ClientMsg>(t.as_str()) {
-                            Ok(ClientMsg::Subscribe { channels, rate_hz }) => {
-                                if !valid_ids(&channels, max_ch) || rate_hz.is_some_and(|r| !RATE_HZ.contains(&r)) {
+                            Ok(ClientMsg::Subscribe { channels, rate_hz, comparison }) => {
+                                if !valid_ids(&channels, max_ch) || rate_hz.is_some_and(|r| !RATE_HZ.contains(&r)) || (comparison.is_some() && h.protocol < 2) {
                                     return close(ws, 4400, "bad message").await;
                                 }
-                                if hub.subscribe(h.id, channels, rate_hz).is_err() {
+                                if hub.subscribe(h.id, channels, rate_hz, comparison).is_err() {
                                     return close(ws, 4400, "bad message").await;
                                 }
                                 if let Some(r) = rate_hz {

@@ -5,9 +5,11 @@
 //! The server only reads the store (read-only handles, no write lock), plays
 //! at most one replay, and never claims a live simulator source.
 
+mod api2;
 pub mod assets;
 pub mod auth;
 pub mod catalog;
+pub mod comparison;
 pub mod config;
 pub mod diag;
 mod http;
@@ -157,6 +159,7 @@ impl Server {
             lan: cfg.lan,
             max_clients: cfg.max_clients,
             cookie: http::cookie_name_for(cfg.tls.is_some(), port),
+            v2: Default::default(),
         });
         Ok(Server {
             listener,

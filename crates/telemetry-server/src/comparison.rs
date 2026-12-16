@@ -1,0 +1,995 @@
+//! Shared live comparison (ADR-0007): one primary reference and up to three
+//! overlays bound to the hub's replay context.
+//!
+//! The replay's sample timestamps act as the clock: when the replay has
+//! delivered samples up to `T`, the comparator consumes the stored session
+//! samples with `t <= T` through the same time-ordered merge as the offline
+//! comparison (`telemetry_analysis::align::drive`), so the finalized replay
+//! result equals the offline result. A seek or epoch change rebuilds the
+//! engine by bounded prefix reconstruction from the last comparable start
+//! boundary at or before the new position (ADR-0006 §3).
+//!
+//! Lock order: `Hub::cmp` before `Hub::inner`.
+
+use crate::protocol::Text;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::Arc;
+use telemetry_analysis::align::{
+    CmpPoint, Comparator, Emit, Params, Streams, drive, fold_run, run_at,
+};
+use telemetry_analysis::reference::ReferenceLap;
+use telemetry_analysis::roles::{Role, resolve};
+use telemetry_analysis::series::Series;
+use telemetry_analysis::{Quality, rule_versions};
+use telemetry_core::session::Session;
+use telemetry_reference::Library;
+use telemetry_reference::intervals::classify_sessions;
+use telemetry_reference::refs::{Identity, load, validate};
+use telemetry_storage::{Store, StoreOptions};
+
+/// References per shared comparison.
+pub const MAX_SLOTS: usize = 4;
+/// Points per slot and display frame.
+pub const K_CMP: usize = 16;
+/// Points in a snapshot / correction message.
+pub const MAX_SNAPSHOT_POINTS: usize = 2048;
+pub const MAX_CORRECTION_POINTS: usize = 1024;
+/// Run history kept per slot for snapshots (oldest dropped beyond).
+pub const MAX_HISTORY: usize = 40_000;
+/// Longest prefix replayed to rebuild after a seek (ns).
+pub const MAX_PREFIX_NS: i64 = 1_200_000_000_000;
+
+#[derive(Clone, Debug)]
+pub struct RefSlot {
+    pub id: String,
+    pub version: i64,
+    pub label: String,
+    pub car: String,
+    pub layout: String,
+    pub kind: String,
+    pub reason: Option<String>,
+    pub lap: Option<Arc<ReferenceLap>>,
+    /// First 32 bits of the reference ID (binary frames).
+    pub tag: u32,
+}
+
+impl RefSlot {
+    fn state(&self, k: usize) -> Value {
+        json!({
+            "slot": k,
+            "role": if k == 0 { "primary" } else { "overlay" },
+            "reference_id": self.id,
+            "version": self.version,
+            "label": self.label,
+            "car": self.car,
+            "layout": self.layout,
+            "kind": self.kind,
+            "status": if self.lap.is_some() { "active" } else { "unavailable" },
+            "reason": self.reason,
+            "length_m": self.lap.as_ref().map(|l| l.length_m),
+            "duration_s": self.lap.as_ref().map(|l| l.duration_ns as f64 * 1e-9),
+            "tag": self.tag,
+        })
+    }
+}
+
+/// Inputs of a comparison, prepared on a blocking worker.
+#[derive(Debug, Default)]
+pub struct Prepared {
+    pub session_id: Option<String>,
+    /// `inactive`, `active`, `unavailable` or `store_not_migrated`.
+    pub status: String,
+    pub reasons: Vec<String>,
+    pub slots: Vec<RefSlot>,
+    pub boundaries: Vec<i64>,
+    pub speed: Option<Series>,
+    pub yaw: Option<Series>,
+    pub gear: Option<Series>,
+    pub fuel: Option<Series>,
+}
+
+fn tag_of(id: &str) -> u32 {
+    u32::from_str_radix(id.trim_start_matches("r-").get(..8).unwrap_or("0"), 16).unwrap_or(0)
+}
+
+/// Build the comparison inputs for the loaded session (blocking).
+pub fn prepare(root: &Path, session: Option<&Session>) -> Prepared {
+    let mut p = Prepared {
+        status: "inactive".into(),
+        ..Prepared::default()
+    };
+    let store = match Store::open_read_only(root, StoreOptions::default()) {
+        Ok(s) => s,
+        Err(_) => {
+            p.status = "unavailable".into();
+            p.reasons.push("store could not be opened".into());
+            return p;
+        }
+    };
+    if store.layout_version() < 2 {
+        p.status = "store_not_migrated".into();
+        p.reasons
+            .push("store catalog version 1: run `simtel migrate`".into());
+        return p;
+    }
+    let mut lib = Library::new(store);
+    let sel = lib.store.selection().unwrap_or_default();
+    if sel.is_empty() {
+        p.reasons.push("no reference selected".into());
+        return p;
+    }
+    let Some(session) = session else {
+        // show the selection without inputs
+        for s in sel.iter().take(MAX_SLOTS) {
+            let row = lib.store.reference(&s.reference_id).ok().flatten();
+            p.slots.push(RefSlot {
+                id: s.reference_id.clone(),
+                version: row.as_ref().map_or(0, |r| r.version),
+                label: row.as_ref().map(|r| r.label.clone()).unwrap_or_default(),
+                car: row.as_ref().map(|r| r.car.clone()).unwrap_or_default(),
+                layout: row.as_ref().map(|r| r.layout.clone()).unwrap_or_default(),
+                kind: row.as_ref().map(|r| r.kind.clone()).unwrap_or_default(),
+                reason: Some(
+                    if row.is_some() {
+                        "no session loaded"
+                    } else {
+                        "reference not found"
+                    }
+                    .into(),
+                ),
+                lap: None,
+                tag: tag_of(&s.reference_id),
+            });
+        }
+        p.reasons.push("no session loaded".into());
+        return p;
+    };
+    let sid = session.meta.id.as_str().to_string();
+    p.session_id = Some(sid.clone());
+    let si = match classify_sessions(&mut lib, std::slice::from_ref(&sid)) {
+        Ok(mut v) => Some(v.remove(0)),
+        Err(e) => {
+            p.reasons.push(format!(
+                "session analysis unavailable: {}",
+                crate::catalog::redact_text(&e.to_string())
+            ));
+            None
+        }
+    };
+    if let Some(si) = &si {
+        let mut b: Vec<i64> = si
+            .intervals
+            .iter()
+            .flat_map(|iv| {
+                [
+                    iv.start.source.is_crossing().then_some(iv.start.t_ns),
+                    iv.end.source.is_crossing().then_some(iv.end.t_ns),
+                ]
+            })
+            .flatten()
+            .collect();
+        b.sort_unstable();
+        b.dedup();
+        p.boundaries = b;
+        if p.boundaries.is_empty() {
+            p.reasons
+                .push("no comparable start boundary in this session".into());
+        }
+    }
+    for s in sel.iter().take(MAX_SLOTS) {
+        let row = match lib.store.reference(&s.reference_id) {
+            Ok(Some(r)) => r,
+            _ => {
+                p.slots.push(RefSlot {
+                    id: s.reference_id.clone(),
+                    version: 0,
+                    label: String::new(),
+                    car: String::new(),
+                    layout: String::new(),
+                    kind: String::new(),
+                    reason: Some("reference not found".into()),
+                    lap: None,
+                    tag: tag_of(&s.reference_id),
+                });
+                continue;
+            }
+        };
+        let mut slot = RefSlot {
+            id: row.id.clone(),
+            version: row.version,
+            label: row.label.clone(),
+            car: row.car.clone(),
+            layout: row.layout.clone(),
+            kind: row.kind.clone(),
+            reason: None,
+            lap: None,
+            tag: tag_of(&row.id),
+        };
+        let ident: Option<Identity> = serde_json::from_str(&row.identity_json).ok();
+        slot.reason = match validate(&mut lib, &row) {
+            Ok(r) => r,
+            Err(e) => Some(crate::catalog::redact_text(&e.to_string())),
+        };
+        if slot.reason.is_none() && row.kind != "full" {
+            slot.reason = Some("partial-inspection references are offline only".into());
+        }
+        if slot.reason.is_none()
+            && let (Some(si), Some(id)) = (&si, &ident)
+        {
+            let mut refusals = Vec::new();
+            match si.layout.resolved() {
+                Some(l) if l == id.layout => {}
+                Some(l) => refusals.push(format!(
+                    "layout {l} differs from the reference layout {}",
+                    id.layout
+                )),
+                None => refusals.push(format!("current layout {}", si.layout.status)),
+            }
+            match &si.car {
+                Some(c) if *c == id.car => {}
+                Some(c) => {
+                    refusals.push(format!("car {c} differs from the reference car {}", id.car))
+                }
+                None => refusals.push("current car unknown".into()),
+            }
+            if let (Some(a), Some(b)) = (&si.simulator, &id.simulator)
+                && a != b
+            {
+                refusals.push(format!("simulator {a} differs from {b}"));
+            }
+            if !refusals.is_empty() {
+                slot.reason = Some(refusals.join("; "));
+            }
+        }
+        if slot.reason.is_none() {
+            match load(&mut lib, &row) {
+                Ok(l) => slot.lap = Some(l),
+                Err(e) => slot.reason = Some(crate::catalog::redact_text(&e.to_string())),
+            }
+        }
+        p.slots.push(slot);
+    }
+    let roles = resolve(&session.meta);
+    let series = |r: Role| {
+        roles
+            .index(r)
+            .and_then(|i| session.channels.get(i))
+            .and_then(|c| Series::from_channel(c, false))
+    };
+    p.speed = series(Role::Speed);
+    p.yaw = series(Role::YawRate);
+    p.gear = series(Role::Gear);
+    p.fuel = series(Role::Fuel);
+    if p.speed.is_none() {
+        p.reasons
+            .push("SPEED channel missing or unit not accepted".into());
+    }
+    let active = p.slots.iter().any(|s| s.lap.is_some());
+    p.status = if active && p.speed.is_some() && !p.boundaries.is_empty() {
+        "active".into()
+    } else {
+        "unavailable".into()
+    };
+    p
+}
+
+/// One comparison frame (binary message type 2), shared per rate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CmpFrame {
+    pub epoch: u32,
+    pub generation: u32,
+    pub seq: u64,
+    pub position_ns: i64,
+    pub blocks: Vec<CmpBlock>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CmpBlock {
+    pub slot: u8,
+    pub decimated: bool,
+    pub revision: u32,
+    pub tag: u32,
+    pub points: Vec<CmpPoint>,
+}
+
+/// Engine state (behind `Hub::cmp`).
+#[derive(Debug, Default)]
+pub struct CmpState {
+    pub generation: u32,
+    pub epoch: u32,
+    pub prepared: Option<Arc<Prepared>>,
+    engine: Option<Comparator>,
+    /// engine slot -> selection slot
+    map: Vec<usize>,
+    processed_to: i64,
+    run: Option<u32>,
+    hist: Vec<VecDeque<CmpPoint>>,
+    revision: Vec<u32>,
+    corr_seq: Vec<u64>,
+    acc: [Vec<Vec<CmpPoint>>; 2],
+    seq: [u64; 2],
+    pub stats: CmpStats,
+}
+
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+pub struct CmpStats {
+    pub rebuilds: u64,
+    pub rebuild_us_max: u64,
+    pub rebuild_us_last: u64,
+    pub advance_us_total: u64,
+    pub advances: u64,
+    pub corrections: u64,
+    pub correction_points_max: u64,
+    pub frames: u64,
+    pub runs: u64,
+}
+
+fn opt(x: Option<f64>) -> Value {
+    x.filter(|v| v.is_finite())
+        .map_or(Value::Null, |v| json!((v * 1e4).round() / 1e4))
+}
+
+fn point_json(p: &CmpPoint) -> Value {
+    json!([
+        p.t_ns,
+        opt(p.u_m),
+        opt(p.delta_s),
+        opt(p.dv_mps),
+        opt(p.h_m),
+        p.quality.code(),
+        p.reason.code(),
+        opt(p.sigma_t_s),
+        opt(p.sigma_v_mps)
+    ])
+}
+
+/// Thin to at most `max` points: keeps first/last, every quality change
+/// and evenly spaced points; never interpolates. Returns (points, thinned).
+pub fn thin(p: &[CmpPoint], max: usize) -> (Vec<CmpPoint>, bool) {
+    if p.len() <= max {
+        return (p.to_vec(), false);
+    }
+    let mut keep = vec![0, p.len() - 1];
+    for i in 1..p.len() {
+        if p[i].quality != p[i - 1].quality {
+            keep.push(i - 1);
+            keep.push(i);
+        }
+    }
+    let budget = max.saturating_sub(keep.len()).max(2);
+    let step = p.len().div_ceil(budget);
+    keep.extend((0..p.len()).step_by(step.max(1)));
+    keep.sort_unstable();
+    keep.dedup();
+    keep.truncate(max);
+    if let Some(l) = keep.last_mut() {
+        *l = p.len() - 1;
+    }
+    (keep.into_iter().map(|i| p[i]).collect(), true)
+}
+
+/// Display decimation for one frame block: first, last and the extremes of
+/// the delta; never interpolated.
+pub fn decimate_block(p: &[CmpPoint], k: usize) -> (Vec<CmpPoint>, bool) {
+    if p.len() <= k {
+        return (p.to_vec(), false);
+    }
+    let mut keep = vec![0, p.len() - 1];
+    let inner = &p[1..p.len() - 1];
+    let buckets = (k - 2) / 2;
+    for b in 0..buckets {
+        let lo = b * inner.len() / buckets;
+        let hi = (b + 1) * inner.len() / buckets;
+        if lo >= hi {
+            continue;
+        }
+        let key = |q: &CmpPoint| q.delta_s.unwrap_or(f64::NAN);
+        let (mut mn, mut mx) = (lo, lo);
+        for i in lo..hi {
+            if key(&inner[i]) < key(&inner[mn]) || key(&inner[mn]).is_nan() {
+                mn = i;
+            }
+            if key(&inner[i]) > key(&inner[mx]) || key(&inner[mx]).is_nan() {
+                mx = i;
+            }
+        }
+        keep.push(mn + 1);
+        keep.push(mx + 1);
+    }
+    keep.sort_unstable();
+    keep.dedup();
+    (keep.into_iter().map(|i| p[i]).collect(), true)
+}
+
+impl CmpState {
+    pub fn status(&self) -> &str {
+        self.prepared
+            .as_ref()
+            .map_or("inactive", |p| p.status.as_str())
+    }
+
+    pub fn active(&self) -> bool {
+        self.engine.is_some()
+    }
+
+    /// Current-run history of a selection slot (tests, diagnostics).
+    pub fn history(&self, slot: usize) -> Vec<CmpPoint> {
+        self.hist
+            .get(slot)
+            .map(|h| h.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// `comparison_state` message.
+    pub fn state_text(&self, session_id: Option<&str>) -> Text {
+        let p = self.prepared.as_deref();
+        let v = json!({
+            "type": "comparison_state",
+            "epoch": self.epoch,
+            "generation": self.generation,
+            "status": self.status(),
+            "session_id": session_id,
+            "reasons": p.map(|p| p.reasons.clone()).unwrap_or_default(),
+            "slots": p.map(|p| p.slots.iter().enumerate().map(|(k, s)| s.state(k)).collect::<Vec<_>>()).unwrap_or_default(),
+            "run": self.run,
+            "method": "anchored curvature (estimated; not a verified position)",
+            "horizon_m": Params::default().horizon_m,
+            "rules": rule_versions(),
+            "point_fields": ["t_ns", "u_m", "delta_s", "dv_mps", "h_m", "quality", "reason", "sigma_t_s", "sigma_v_mps"],
+        });
+        Arc::from(v.to_string().as_str())
+    }
+
+    /// One `comparison_snapshot` per active slot (current run history).
+    pub fn snapshot_texts(&self) -> Vec<Text> {
+        let Some(p) = &self.prepared else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (k, s) in p.slots.iter().enumerate() {
+            if s.lap.is_none() {
+                continue;
+            }
+            let h: Vec<CmpPoint> = self
+                .hist
+                .get(k)
+                .map(|h| h.iter().copied().collect())
+                .unwrap_or_default();
+            let (pts, thinned) = thin(&h, MAX_SNAPSHOT_POINTS);
+            let v = json!({
+                "type": "comparison_snapshot",
+                "epoch": self.epoch,
+                "generation": self.generation,
+                "slot": k,
+                "reference_id": s.id,
+                "version": s.version,
+                "run": self.run,
+                "revision": self.revision.get(k).copied().unwrap_or(0),
+                "decimated": thinned,
+                "points": pts.iter().map(point_json).collect::<Vec<_>>(),
+            });
+            out.push(Arc::from(v.to_string().as_str()));
+        }
+        out
+    }
+
+    /// Install new inputs (selection or session change): next generation.
+    pub fn install(&mut self, p: Arc<Prepared>, epoch: u32, position_ns: i64) {
+        self.generation = self.generation.wrapping_add(1);
+        self.prepared = Some(p);
+        self.rebuild(epoch, position_ns);
+    }
+
+    /// Rebuild at `position_ns` (epoch change) by bounded prefix replay.
+    pub fn rebuild(&mut self, epoch: u32, position_ns: i64) {
+        let t = std::time::Instant::now();
+        self.epoch = epoch;
+        self.engine = None;
+        self.map.clear();
+        self.run = None;
+        let n = self.prepared.as_ref().map_or(0, |p| p.slots.len());
+        self.hist = vec![VecDeque::new(); n];
+        self.revision = vec![0; n];
+        self.corr_seq = vec![0; n];
+        self.acc = [vec![Vec::new(); n], vec![Vec::new(); n]];
+        self.processed_to = position_ns;
+        let Some(p) = self.prepared.clone() else {
+            return;
+        };
+        if p.status != "active" {
+            return;
+        }
+        let Some(speed) = p.speed.as_ref() else {
+            return;
+        };
+        let refs: Vec<Arc<ReferenceLap>> = p.slots.iter().filter_map(|s| s.lap.clone()).collect();
+        self.map = p
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.lap.is_some())
+            .map(|(k, _)| k)
+            .collect();
+        // last comparable start at or before the position, within the
+        // prefix bound; otherwise only later boundaries
+        let start = p
+            .boundaries
+            .iter()
+            .rev()
+            .find(|&&b| b <= position_ns)
+            .copied();
+        let (bounds, from) = match start {
+            Some(b) if position_ns - b <= MAX_PREFIX_NS => (
+                p.boundaries
+                    .iter()
+                    .copied()
+                    .filter(|&x| x >= b)
+                    .collect::<Vec<_>>(),
+                (b - 1_000_000_000).max(0),
+            ),
+            _ => (
+                p.boundaries
+                    .iter()
+                    .copied()
+                    .filter(|&x| x > position_ns)
+                    .collect(),
+                position_ns,
+            ),
+        };
+        let mut c = Comparator::new(Params::default(), refs, bounds, None);
+        let mut ev = Vec::new();
+        let st = Streams {
+            speed,
+            yaw: p.yaw.as_ref(),
+            gear: p.gear.as_ref(),
+            fuel: p.fuel.as_ref(),
+        };
+        if position_ns >= from {
+            drive(&mut c, st, from, position_ns, &mut ev);
+        }
+        // history of the run in progress (if any)
+        let last_start = ev.iter().rev().find_map(|e| match e {
+            Emit::RunStart { t_ns, run } => Some((*t_ns, *run)),
+            _ => None,
+        });
+        let ended = last_start.is_some_and(|(_, r)| {
+            ev.iter()
+                .any(|e| matches!(e, Emit::RunEnd { run, .. } if *run == r))
+        });
+        if let Some((t0, r)) = last_start.filter(|_| !ended) {
+            let runs = fold_run(&ev, self.map.len(), run_at(&ev, t0).unwrap_or(r));
+            for (k, pts) in runs.into_iter().enumerate() {
+                let s = self.map[k];
+                let skip = pts.len().saturating_sub(MAX_HISTORY);
+                self.hist[s] = pts.into_iter().skip(skip).collect();
+            }
+            self.run = Some(r);
+            for e in &ev {
+                if let Emit::Correction { run, correction } = e
+                    && *run == r
+                {
+                    let s = self.map[correction.slot];
+                    self.revision[s] = self.revision[s].max(correction.revision);
+                }
+            }
+        }
+        self.engine = Some(c);
+        let us = t.elapsed().as_micros() as u64;
+        self.stats.rebuilds += 1;
+        self.stats.rebuild_us_last = us;
+        self.stats.rebuild_us_max = self.stats.rebuild_us_max.max(us);
+    }
+
+    /// Consume stored samples up to `t_to` (inclusive). Returns reliable
+    /// messages (corrections, run events) in order.
+    pub fn advance(&mut self, t_to: i64) -> Vec<Text> {
+        let mut out = Vec::new();
+        if t_to <= self.processed_to {
+            return out;
+        }
+        let Some(p) = self.prepared.clone() else {
+            return out;
+        };
+        let (Some(c), Some(speed)) = (self.engine.as_mut(), p.speed.as_ref()) else {
+            self.processed_to = t_to;
+            return out;
+        };
+        let t = std::time::Instant::now();
+        let mut ev = Vec::new();
+        let st = Streams {
+            speed,
+            yaw: p.yaw.as_ref(),
+            gear: p.gear.as_ref(),
+            fuel: p.fuel.as_ref(),
+        };
+        drive(c, st, self.processed_to + 1, t_to, &mut ev);
+        self.processed_to = t_to;
+        for e in ev {
+            self.route(e, &p, &mut out);
+        }
+        self.stats.advances += 1;
+        self.stats.advance_us_total += t.elapsed().as_micros() as u64;
+        out
+    }
+
+    /// End of the source: close the run in progress.
+    pub fn finish(&mut self) -> Vec<Text> {
+        let mut out = Vec::new();
+        let Some(p) = self.prepared.clone() else {
+            return out;
+        };
+        let Some(c) = self.engine.as_mut() else {
+            return out;
+        };
+        let mut ev = Vec::new();
+        c.finish(false, &mut ev);
+        for e in ev {
+            self.route(e, &p, &mut out);
+        }
+        out
+    }
+
+    fn route(&mut self, e: Emit, p: &Prepared, out: &mut Vec<Text>) {
+        match e {
+            Emit::RunStart { t_ns, run } => {
+                self.run = Some(run);
+                for h in &mut self.hist {
+                    h.clear();
+                }
+                self.revision.iter_mut().for_each(|r| *r = 0);
+                self.stats.runs += 1;
+                let v = json!({"type": "comparison_run", "epoch": self.epoch, "generation": self.generation, "run": run, "event": "start", "t_ns": t_ns});
+                out.push(Arc::from(v.to_string().as_str()));
+            }
+            Emit::Point { slot, point, .. } => {
+                let s = self.map[slot];
+                for r in 0..2 {
+                    self.acc[r][s].push(point);
+                }
+                let h = &mut self.hist[s];
+                match h.back_mut() {
+                    Some(l) if l.t_ns == point.t_ns => *l = point,
+                    _ => {
+                        h.push_back(point);
+                        if h.len() > MAX_HISTORY {
+                            h.pop_front();
+                        }
+                    }
+                }
+            }
+            Emit::Correction { run, correction } => {
+                let s = self.map[correction.slot];
+                if correction.revision <= self.revision[s] {
+                    return;
+                }
+                self.revision[s] = correction.revision;
+                self.corr_seq[s] += 1;
+                let h = &mut self.hist[s];
+                for q in &correction.points {
+                    let k = h.partition_point(|x| x.t_ns < q.t_ns);
+                    if k < h.len() && h[k].t_ns == q.t_ns {
+                        h[k] = *q;
+                    }
+                }
+                self.stats.corrections += 1;
+                self.stats.correction_points_max = self
+                    .stats
+                    .correction_points_max
+                    .max(correction.points.len() as u64);
+                let (pts, thinned) = thin(&correction.points, MAX_CORRECTION_POINTS);
+                let v = json!({
+                    "type": "comparison_correction",
+                    "epoch": self.epoch,
+                    "generation": self.generation,
+                    "slot": s,
+                    "reference_id": p.slots[s].id,
+                    "run": run,
+                    "revision": correction.revision,
+                    "seq": self.corr_seq[s],
+                    "t_from_ns": correction.t_from_ns,
+                    "t_to_ns": correction.t_to_ns,
+                    "truncated": correction.truncated,
+                    "decimated": thinned,
+                    "points": pts.iter().map(point_json).collect::<Vec<_>>(),
+                });
+                out.push(Arc::from(v.to_string().as_str()));
+            }
+            Emit::RunEnd {
+                t_ns,
+                run,
+                reason,
+                end_pair,
+                ..
+            } => {
+                let finals: Vec<Value> = self
+                    .hist
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| p.slots[*k].lap.is_some())
+                    .map(|(k, h)| {
+                        let l = h.back();
+                        json!({
+                            "slot": k,
+                            "delta_s": l.and_then(|q| q.delta_s.filter(|_| end_pair && q.quality == Quality::Anchored)).map(|d| (d * 1e4).round() / 1e4),
+                            "sigma_t_s": l.and_then(|q| q.sigma_t_s),
+                            "quality": l.map(|q| q.quality.key()),
+                        })
+                    })
+                    .collect();
+                let v = json!({"type": "comparison_run", "epoch": self.epoch, "generation": self.generation, "run": run, "event": "end", "t_ns": t_ns, "reason": reason.text(), "end_pair": end_pair, "final": finals});
+                out.push(Arc::from(v.to_string().as_str()));
+            }
+            Emit::Match { .. } => {}
+        }
+    }
+
+    /// Display frame for rate index `r` (or `None` when nothing is new).
+    pub fn flush(&mut self, r: usize, position_ns: i64) -> Option<CmpFrame> {
+        let p = self.prepared.clone()?;
+        self.engine.as_ref()?;
+        let mut blocks = Vec::new();
+        for (s, acc) in self.acc[r].iter_mut().enumerate() {
+            if acc.is_empty() {
+                continue;
+            }
+            let pts = std::mem::take(acc);
+            let (pts, dec) = decimate_block(&pts, K_CMP);
+            blocks.push(CmpBlock {
+                slot: s as u8,
+                decimated: dec,
+                revision: self.revision[s],
+                tag: p.slots[s].tag,
+                points: pts,
+            });
+        }
+        if blocks.is_empty() {
+            return None;
+        }
+        self.seq[r] += 1;
+        self.stats.frames += 1;
+        Some(CmpFrame {
+            epoch: self.epoch,
+            generation: self.generation,
+            seq: self.seq[r],
+            position_ns,
+            blocks,
+        })
+    }
+}
+
+// ------------------------------------------------------------------ wire
+
+pub const CMP_VERSION: u8 = 2;
+pub const MSG_COMPARISON: u8 = 2;
+pub const CMP_HEADER_LEN: usize = 36;
+pub const CMP_BLOCK_LEN: usize = 12;
+pub const CMP_POINT_LEN: usize = 26;
+pub const CMP_FLAG_DECIMATED: u16 = 1;
+pub const CMP_BLOCK_DECIMATED: u8 = 1;
+
+fn f32_or_nan(x: Option<f64>) -> f32 {
+    x.filter(|v| v.is_finite()).map_or(f32::NAN, |v| v as f32)
+}
+
+/// Encode a comparison frame (message type 2).
+pub fn encode_cmp(f: &CmpFrame, out: &mut Vec<u8>) -> usize {
+    out.clear();
+    out.resize(CMP_HEADER_LEN, 0);
+    let mut any = false;
+    let nb = f.blocks.len().min(MAX_SLOTS);
+    for b in &f.blocks[..nb] {
+        let n = b.points.len().min(K_CMP);
+        out.push(b.slot);
+        out.push(if b.decimated { CMP_BLOCK_DECIMATED } else { 0 });
+        out.extend_from_slice(&(n as u16).to_le_bytes());
+        out.extend_from_slice(&b.revision.to_le_bytes());
+        out.extend_from_slice(&b.tag.to_le_bytes());
+        for p in &b.points[..n] {
+            out.extend_from_slice(&p.t_ns.to_le_bytes());
+            for x in [p.u_m, p.delta_s, p.dv_mps, p.h_m] {
+                out.extend_from_slice(&f32_or_nan(x).to_bits().to_le_bytes());
+            }
+            out.push(p.quality.code());
+            out.push(p.reason.code());
+        }
+        any |= b.decimated;
+    }
+    let len = out.len();
+    out[0] = CMP_VERSION;
+    out[1] = MSG_COMPARISON;
+    out[2..4].copy_from_slice(&(if any { CMP_FLAG_DECIMATED } else { 0 }).to_le_bytes());
+    out[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+    out[8..12].copy_from_slice(&f.epoch.to_le_bytes());
+    out[12..16].copy_from_slice(&f.generation.to_le_bytes());
+    out[16..24].copy_from_slice(&f.seq.to_le_bytes());
+    out[24..32].copy_from_slice(&f.position_ns.to_le_bytes());
+    out[32..34].copy_from_slice(&(nb as u16).to_le_bytes());
+    len
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecodedPoint {
+    pub t_ns: i64,
+    pub u: f32,
+    pub delta: f32,
+    pub speed_delta: f32,
+    pub h: f32,
+    pub quality: u8,
+    pub reason: u8,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecodedCmp {
+    pub flags: u16,
+    pub epoch: u32,
+    pub generation: u32,
+    pub seq: u64,
+    pub position_ns: i64,
+    pub blocks: Vec<(u8, u8, u32, u32, Vec<DecodedPoint>)>,
+}
+
+/// Validating decoder (tests and vectors; mirrors the dashboard decoder).
+pub fn decode_cmp(b: &[u8]) -> Result<DecodedCmp, &'static str> {
+    if b.len() < CMP_HEADER_LEN {
+        return Err("short");
+    }
+    if b.len() > crate::protocol::MAX_MESSAGE {
+        return Err("too_large");
+    }
+    if b[0] != CMP_VERSION || b[1] != MSG_COMPARISON {
+        return Err("version_or_type");
+    }
+    let rd16 = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    let rd32 = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().expect("4"));
+    let rd64 = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().expect("8"));
+    let flags = rd16(2);
+    if flags & !CMP_FLAG_DECIMATED != 0 || rd16(34) != 0 {
+        return Err("flags");
+    }
+    if rd32(4) as usize != b.len() {
+        return Err("length");
+    }
+    let nb = rd16(32) as usize;
+    if nb > MAX_SLOTS {
+        return Err("blocks");
+    }
+    let mut o = CMP_HEADER_LEN;
+    let mut blocks = Vec::with_capacity(nb);
+    let mut seen = [false; MAX_SLOTS];
+    for _ in 0..nb {
+        if b.len() - o < CMP_BLOCK_LEN {
+            return Err("overrun");
+        }
+        let slot = b[o];
+        let bflags = b[o + 1];
+        let n = rd16(o + 2) as usize;
+        let rev = rd32(o + 4);
+        let tag = rd32(o + 8);
+        if slot as usize >= MAX_SLOTS || seen[slot as usize] {
+            return Err("slot");
+        }
+        seen[slot as usize] = true;
+        if bflags & !CMP_BLOCK_DECIMATED != 0 {
+            return Err("flags");
+        }
+        if n == 0 || n > K_CMP {
+            return Err("count");
+        }
+        o += CMP_BLOCK_LEN;
+        if b.len() - o < n * CMP_POINT_LEN {
+            return Err("overrun");
+        }
+        let mut pts = Vec::with_capacity(n);
+        let mut prev = i64::MIN;
+        for _ in 0..n {
+            let t_ns = rd64(o) as i64;
+            if t_ns < prev {
+                return Err("time_order");
+            }
+            prev = t_ns;
+            let f = |k: usize| f32::from_bits(rd32(o + 8 + 4 * k));
+            let (q, r) = (b[o + 24], b[o + 25]);
+            if q > 5 || r > 11 {
+                return Err("enum");
+            }
+            let (u, d, dv, h) = (f(0), f(1), f(2), f(3));
+            if [u, d, dv, h].iter().any(|x| x.is_infinite()) {
+                return Err("non_finite");
+            }
+            pts.push(DecodedPoint {
+                t_ns,
+                u,
+                delta: d,
+                speed_delta: dv,
+                h,
+                quality: q,
+                reason: r,
+            });
+            o += CMP_POINT_LEN;
+        }
+        blocks.push((slot, bflags, rev, tag, pts));
+    }
+    if o != b.len() {
+        return Err("trailing");
+    }
+    Ok(DecodedCmp {
+        flags,
+        epoch: rd32(8),
+        generation: rd32(12),
+        seq: rd64(16),
+        position_ns: rd64(24) as i64,
+        blocks,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use telemetry_analysis::Reason;
+
+    fn pt(t: i64, d: f64) -> CmpPoint {
+        CmpPoint {
+            t_ns: t,
+            d_m: t as f64,
+            u_m: Some(t as f64),
+            quality: Quality::Anchored,
+            reason: Reason::None,
+            h_m: Some(3.0),
+            delta_s: Some(d),
+            sigma_t_s: Some(0.1),
+            dv_mps: None,
+            sigma_v_mps: None,
+        }
+    }
+
+    #[test]
+    fn frame_roundtrip_and_validation() {
+        let f = CmpFrame {
+            epoch: 7,
+            generation: 3,
+            seq: 11,
+            position_ns: 99,
+            blocks: vec![CmpBlock {
+                slot: 1,
+                decimated: true,
+                revision: 4,
+                tag: 0xdeadbeef,
+                points: vec![pt(1, 0.5), pt(2, -0.25)],
+            }],
+        };
+        let mut buf = Vec::new();
+        let n = encode_cmp(&f, &mut buf);
+        assert_eq!(n, CMP_HEADER_LEN + CMP_BLOCK_LEN + 2 * CMP_POINT_LEN);
+        let d = decode_cmp(&buf).unwrap();
+        assert_eq!(
+            (d.epoch, d.generation, d.seq, d.position_ns),
+            (7, 3, 11, 99)
+        );
+        assert_eq!(d.blocks[0].0, 1);
+        assert_eq!(d.blocks[0].4[1].delta, -0.25);
+        assert!(d.blocks[0].4[0].speed_delta.is_nan(), "None encodes NaN");
+        let mut bad = buf.clone();
+        bad[36] = 9; // slot out of range
+        assert_eq!(decode_cmp(&bad), Err("slot"));
+        let mut bad = buf.clone();
+        bad[4] = 0;
+        assert_eq!(decode_cmp(&bad), Err("length"));
+        assert_eq!(decode_cmp(&buf[..20]), Err("short"));
+    }
+
+    #[test]
+    fn decimation_keeps_ends_and_extremes() {
+        let p: Vec<_> = (0..100)
+            .map(|i| pt(i, if i == 40 { 9.0 } else { (i as f64).sin() }))
+            .collect();
+        let (d, dec) = decimate_block(&p, K_CMP);
+        assert!(dec && d.len() <= K_CMP);
+        assert_eq!(d.first().unwrap().t_ns, 0);
+        assert_eq!(d.last().unwrap().t_ns, 99);
+        assert!(d.iter().any(|q| q.t_ns == 40));
+        let (t, thinned) = thin(&p, 10);
+        assert!(thinned && t.len() <= 10 && t.last().unwrap().t_ns == 99);
+    }
+}

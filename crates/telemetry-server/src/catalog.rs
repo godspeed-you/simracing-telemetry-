@@ -392,3 +392,17 @@ impl Catalog {
         })
     }
 }
+
+/// Remove path-like tokens from a message before it leaves the process.
+pub fn redact_text(s: &str) -> String {
+    s.split_whitespace()
+        .map(|w| {
+            if w.contains('/') || w.contains('\\') {
+                "<path>"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}

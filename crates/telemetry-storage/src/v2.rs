@@ -998,6 +998,25 @@ impl Store {
         Ok(())
     }
 
+    /// Change a reference's label (audited). Identity is unaffected.
+    pub fn set_reference_label(&mut self, id: &str, label: &str, actor: &str) -> Result<()> {
+        self.require_writable_v2()?;
+        let label: String = label.chars().filter(|c| !c.is_control()).take(80).collect();
+        let lock = acquire_write_lock(&self.root, self.opts.lock_timeout)?;
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE reference SET label=?2, changed_at_unix=?3 WHERE id=?1",
+            params![id, label, now_unix()],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound(id.into()));
+        }
+        log(&tx, actor, "reference-relabel", &format!("{id} {label}"))?;
+        tx.commit()?;
+        drop(lock);
+        Ok(())
+    }
+
     /// Replace the shared selection: slot 0 primary, 1..=3 overlays.
     pub fn set_selection(&mut self, refs: &[String], actor: &str) -> Result<()> {
         self.require_writable_v2()?;

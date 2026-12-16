@@ -610,6 +610,8 @@ async fn fanout_slow_client_does_not_stall_healthy_clients() {
                 None,
                 None,
                 std::sync::Arc::from("{\"type\":\"welcome\"}"),
+                1,
+                false,
             )
             .unwrap();
         // Max-client cap: the sixth is refused with an actionable error.
@@ -680,7 +682,7 @@ async fn fanout_slow_client_does_not_stall_healthy_clients() {
         assert!(replaced > 200, "{replaced}");
         // Overflowing its reliable queue (32) disconnects it with 4408 ...
         for _ in 0..20 {
-            let _ = r.hub.subscribe(stuck.id, None, None);
+            let _ = r.hub.subscribe(stuck.id, None, None, None);
         }
         assert_eq!(
             stuck.slot.close.load(std::sync::atomic::Ordering::SeqCst),
@@ -1082,6 +1084,8 @@ async fn source_switch_and_shutdown_under_load_with_stuck_clients() {
                 None,
                 None,
                 std::sync::Arc::from("{\"type\":\"welcome\"}"),
+                1,
+                false,
             )
             .unwrap();
         let mut ws = ws_hello(&r, None, 60, None).await;
@@ -1601,12 +1605,14 @@ async fn closed_writer_is_not_counted_as_slow() {
                 None,
                 None,
                 std::sync::Arc::from("{\"type\":\"welcome\"}"),
+                1,
+                false,
             )
             .unwrap();
         let (id, slot) = (gone.id, gone.slot.clone());
         drop(gone); // the writer's receiver is gone, as after a socket error
         for _ in 0..40 {
-            let _ = r.hub.subscribe(id, None, None);
+            let _ = r.hub.subscribe(id, None, None, None);
         }
         // Heartbeats (1 s) also hit the closed queue.
         tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -1622,10 +1628,12 @@ async fn closed_writer_is_not_counted_as_slow() {
                 None,
                 None,
                 std::sync::Arc::from("{\"type\":\"welcome\"}"),
+                1,
+                false,
             )
             .unwrap();
         for _ in 0..20 {
-            let _ = r.hub.subscribe(stuck.id, None, None);
+            let _ = r.hub.subscribe(stuck.id, None, None, None);
         }
         assert_eq!(diag(&r, "slow_disconnects"), 1);
         assert_eq!(
