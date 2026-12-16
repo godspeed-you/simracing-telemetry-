@@ -205,7 +205,7 @@ No load, slip or contact-patch value is derived.
 
 - **Axes.** Lateral acceleration on x, longitudinal on y, both in the source sign convention, which is labelled unverified.
 - **Pairing.** Each valid lateral sample is paired with the nearest valid longitudinal sample within a configurable tolerance (default 25 ms, maximum 100 ms). Unpaired samples are dropped. Values are never interpolated or extrapolated, and each point uses its actual timestamp.
-- **Units.** The pair count is shown. If the two channels are not both acceleration channels, the widget refuses with an explanation.
+- **Units.** Values are never converted (SPEC-003B, ADR-0008 §4). With `unit_interpretation` (rule `acevo-motec-g-1`) both axes are labelled "g (inferred, export label m/s², unverified)"; otherwise "source unit … (unverified)". The SPEC-002 behaviour (dividing m/s² by 9.81) was removed because the export labels values in g as m/s2. The pair count is shown; channels with different source units are refused.
 
 ## 7. Privacy
 
@@ -220,3 +220,44 @@ They never contain these:
 - credentials or pairing codes.
 
 The CSRF token is held in memory only. The session cookie is HttpOnly and not readable by script.
+
+## 8. Reference widgets (SPEC-003B candidate, ADR-0008)
+
+Registry additions (no parallel dashboard; ordinary grid/editor/profile
+widgets):
+
+| Type | Version | Content |
+|---|---|---|
+| `reference.delta` | 2 | estimated elapsed-time delta of the primary reference (large) and the overlays (small), optional speed delta (km/h), the state in text next to the number, the reason when unavailable, the last finished interval's delta (marker-to-marker, unverified). The SPEC-002 v1 placeholder migrates to v2 on load |
+| `reference.trace` | 1 | estimated delta or speed against reference distance for primary and overlays; current solid, primary dashed, overlays dotted / dash-dot / long dash with stable colours and legend; unavailable spans break the line, provisional spans are faint, revised spans are marked; optional reference-only lookahead (speed); hover readout |
+| `reference.events` | 1 | offline comparison of one interval of the loaded session: events per matched anchor (`A<n>`, never corner names), segment times between matched pairs, significance caveat ("within estimated alignment uncertainty" below 2 × the heuristic scale), missing reasons; export of the versioned report and CSV files |
+| `reference.select` | 1 | the shared selection (primary + up to three overlays), eligible and excluded references with reasons, the loaded session's intervals with class, reasons and boundary provenance, layout identity and duplicate family; operator-only actions (apply selection, create from a consistent interval, retire, layout assignment) with explicit confirmation |
+
+Presentation rules live in one module (`web/src/lib/reference/format.ts`)
+shared by the widgets: `Select a reference` without a selection (no
+number); em dash plus reason when unavailable or incompatible; stale on
+disconnect; `provisional` (muted, no direction); `Estimated · unverified
+timing` for anchored estimates; lower-confidence labels for normalized and
+distance-only estimates. Numbers are rounded to a resolution from the
+heuristic time scale (0.1 s at sigma <= 0.05 s, 0.5 s at <= 0.25 s, 1 s at
+<= 1 s, otherwise no number); the time scale is `h / max(v_ref, 5 m/s)`
+with `v_ref` = current speed - speed delta. A direction ("slower/faster
+than reference (estimated)") is stated only for anchored estimates whose
+difference is at least twice the scale. Colour never carries a state
+alone; no PB, valid-lap or Bridge-to-Gantry wording exists.
+
+The comparison store (`stream/comparison.svelte.ts`) applies the protocol-2
+ordering rules (`docs/PROTOCOL-003.md` §2-3): state, snapshot, frames,
+revision-checked corrections, run boundaries; histories are bounded
+(40,000 points per slot).
+
+Units: acceleration channels are never converted by default (`m/s²` is
+the first display unit); with `unit_interpretation` (rule
+`acevo-motec-g-1`) values are shown as "g (inferred)" without conversion.
+Channels flagged `all_zero_unavailable` show "not exported in this
+session".
+
+The **Compare** preset (wide, compact, portrait) holds selection and
+evidence in the collapsible sidebar, the delta, both traces and the event
+table. Drive keeps its delta tile and still fits 800×480 without
+scrolling.

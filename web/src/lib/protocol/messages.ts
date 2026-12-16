@@ -1,4 +1,5 @@
-// JSON message types of protocol v1 (docs/PROTOCOL-002.md §2–§4).
+// JSON message types of protocol v1 (docs/PROTOCOL-002.md §2–§4) and the
+// comparison messages of protocol v2 (docs/PROTOCOL-003.md).
 
 export type Lifecycle = 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'seeking' | 'ended' | 'error';
 export type Role = 'viewer' | 'operator';
@@ -22,6 +23,8 @@ export interface ChannelInfo {
   quality: string[];
   sample_count: number;
   kind: 'continuous' | 'discrete';
+  /** Explicit unit interpretation rule (ADR-0008 §4), e.g. acevo-motec-g-1. */
+  unit_interpretation?: { unit: string; status: string; rule: string; evidence: string } | null;
 }
 
 export interface Overlap {
@@ -112,7 +115,78 @@ export interface WelcomeMsg {
   role: Role;
   rate_hz: number;
   heartbeat_ms: number;
-  limits: { max_channels: number; max_points_per_block: number; frame_queue: number; reliable_queue: number };
+  limits: { max_channels: number; max_points_per_block: number; frame_queue: number; reliable_queue: number; max_references?: number };
+  comparison?: boolean;
+}
+
+export interface CmpSlotState {
+  slot: number;
+  role: 'primary' | 'overlay';
+  reference_id: string;
+  version: number;
+  label: string;
+  car: string;
+  layout: string;
+  kind: string;
+  status: 'active' | 'unavailable';
+  reason: string | null;
+  length_m: number | null;
+  duration_s: number | null;
+  tag: number;
+}
+
+export interface ComparisonStateMsg {
+  type: 'comparison_state';
+  epoch: number;
+  generation: number;
+  status: 'inactive' | 'active' | 'unavailable' | 'store_not_migrated';
+  session_id: string | null;
+  reasons: string[];
+  slots: CmpSlotState[];
+  run: number | null;
+  method: string;
+  horizon_m: number;
+  rules: [string, string][];
+}
+
+export interface ComparisonSnapshotMsg {
+  type: 'comparison_snapshot';
+  epoch: number;
+  generation: number;
+  slot: number;
+  reference_id: string;
+  run: number | null;
+  revision: number;
+  decimated: boolean;
+  points: unknown[];
+}
+
+export interface ComparisonCorrectionMsg {
+  type: 'comparison_correction';
+  epoch: number;
+  generation: number;
+  slot: number;
+  reference_id: string;
+  run: number;
+  revision: number;
+  seq: number;
+  t_from_ns: number;
+  t_to_ns: number;
+  truncated: boolean;
+  decimated: boolean;
+  points: unknown[];
+}
+
+export interface ComparisonRunMsg {
+  type: 'comparison_run';
+  epoch: number;
+  generation: number;
+  run: number;
+  event: 'start' | 'end';
+  t_ns: number;
+  reason?: string;
+  end_pair?: boolean;
+  final?: { slot: number; delta_s: number | null; sigma_t_s: number | null; quality: string | null }[];
 }
 
 export interface HeartbeatMsg {
@@ -137,7 +211,18 @@ export interface PongMsg {
   server_us: number;
 }
 
-export type ServerMsg = WelcomeMsg | StateMsg | SchemaMsg | SnapshotMsg | HeartbeatMsg | ErrorMsg | PongMsg | { type: 'notice'; code: string; message: string };
+export type ComparisonMsg = ComparisonStateMsg | ComparisonSnapshotMsg | ComparisonCorrectionMsg | ComparisonRunMsg;
+
+export type ServerMsg =
+  | WelcomeMsg
+  | StateMsg
+  | SchemaMsg
+  | SnapshotMsg
+  | HeartbeatMsg
+  | ErrorMsg
+  | PongMsg
+  | ComparisonMsg
+  | { type: 'notice'; code: string; message: string };
 
 /** Minimal structural validation of untrusted JSON before use. */
 export function parseServerMsg(text: string): ServerMsg | null {
@@ -159,6 +244,17 @@ export function parseServerMsg(text: string): ServerMsg | null {
     }
     case 'snapshot':
       return Array.isArray((v as SnapshotMsg).latest) ? (v as SnapshotMsg) : null;
+    case 'comparison_state': {
+      const c = v as ComparisonStateMsg;
+      return Array.isArray(c.slots) && c.slots.length <= 4 && Array.isArray(c.reasons) ? c : null;
+    }
+    case 'comparison_snapshot':
+    case 'comparison_correction': {
+      const c = v as ComparisonSnapshotMsg;
+      return Array.isArray(c.points) && c.points.length <= 4096 && Number.isInteger(c.slot) && c.slot >= 0 && c.slot < 4 ? (v as ComparisonMsg) : null;
+    }
+    case 'comparison_run':
+      return v as ComparisonRunMsg;
     case 'welcome':
     case 'state':
     case 'heartbeat':

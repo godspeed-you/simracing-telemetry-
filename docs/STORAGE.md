@@ -95,3 +95,54 @@ and Windows in CI.
 A 75,977,148-byte LD (78 channels, 18,989,035 samples) is stored as a
 39,654,698-byte `.stdata` file with 317 chunks, plus a 168 KiB catalog. Import
 takes 1.24 s wall with 152 MiB peak RSS.
+
+## Catalog version 2 (SPEC-003B, ADR-0005)
+
+v0.0.3 stores use `catalog_version = 2`. New stores are created at
+version 2. A v0.0.2 store (version 1) is migrated **only** by
+`simtel migrate` (see `docs/MIGRATION-003.md`); nothing migrates silently.
+
+| Handle | v1 store | v2 store |
+|---|---|---|
+| `Store::open` (writers: import, analyze, reference, migrate) | refused: `NeedsMigration` ("run `simtel migrate`") | normal |
+| `Store::open_read_only` (`simtel serve`, list, inspect, replay) | compatibility mode: sessions, replay and catalog work; v2 features report `store_not_migrated` | normal |
+| released v0.0.2 binary | normal | refuses (`incompatible store: catalog version 2`) without modifying the catalog (tested with the released binary) |
+
+Migration runs under the writer lock in one SQLite transaction: create the
+v2 tables, copy user-asserted import layouts as `import-flag` evidence,
+record `migrated_from`/`migrated_at_unix`, set the version. It is
+idempotent (`already_current`). `--backup DIR` first writes a consistent
+copy of the v1 catalog (`VACUUM INTO`, includes WAL content). Raw chunk
+files and v1 rows are never touched (tests compare SHA-256 of the data
+file and every v1 row before and after). An interrupted migration leaves a
+v1 store; re-running migrates. There is no downgrade.
+
+v2 tables (all metadata; raw data stays in `sessions/*.stdata`):
+
+| Table | Content |
+|---|---|
+| `layout_evidence` | per session: source `import-folder` (the two parent folder **names**, never a path), `import-flag` (`--layout`) or `owner` (assignment); active flag; actor; time |
+| `fingerprint`, `block_hash` | relation index (`overlap-1`): channel-set hash, SPEED sample count, hashes of dynamic 60-sample SPEED blocks |
+| `relation` | verified relations per pair: kind, run length, offsets, rule, evidence |
+| `family_override`, `override_log` | owner split/merge/representative overrides (reversible) and the audit log of every owner action |
+| `reference` | references: identity (`r-` + 16 hex of SHA-256 over every input), version per car/layout, label, status (`active`, `retired`, `orphaned` with reason), source interval, identity JSON |
+| `selection` | the shared comparison selection (slot 0 primary, 1-3 overlays) |
+| `derived_cache` | cache index: key, kind, version, bytes, last use |
+
+### Derived cache
+
+`derived/<key>.drv`: magic `STDRV001`, header (kind, version, key, lengths),
+SHA-256 over header and zstd payload, payload. Keys are SHA-256 over kind,
+rule versions and inputs. Entries hold interval facts and reference
+arrays; they are rebuilt from raw samples on a miss. A checksum, key, kind
+or version mismatch is a miss (the entry is replaced on the next write).
+The default bound is 256 MiB with LRU eviction after every insert;
+eviction deletes cache files only (references and the selection live in
+their tables). Read-only handles never write the cache; the server writes
+it through short per-operation write handles (a busy writer lock skips
+caching instead of blocking).
+
+### Selective loading
+
+`Store::load_channels(id, indices)` loads and verifies only the requested
+channels (the analysis uses 4-9 of 78 channels of a real session).

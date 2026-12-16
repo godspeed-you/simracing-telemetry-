@@ -270,6 +270,8 @@ enum Profile {
     /// Four laps of a 5.2 km synthetic circuit with LDX markers and a
     /// respawn in the last lap (SPEC-003 reference tests), ~406 s
     Laps,
+    /// Four further laps of the same circuit (other lines and noise)
+    LapsAlt,
 }
 
 #[derive(Args, Debug)]
@@ -1604,6 +1606,10 @@ fn run() -> CliResult<bool> {
                 Profile::Dashboard => telemetry_motec::synth::generate_dashboard(120, 40),
                 Profile::Laps => {
                     let s = telemetry_reference::synthld::default_session();
+                    (s.ld, s.ldx)
+                }
+                Profile::LapsAlt => {
+                    let s = telemetry_reference::synthld::alt_session();
                     (s.ld, s.ldx)
                 }
             };

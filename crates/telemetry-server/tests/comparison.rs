@@ -473,3 +473,75 @@ async fn v1_store_serves_in_compatibility_mode() {
     })
     .await;
 }
+
+#[test]
+fn unit_interpretation_and_all_zero_surface_temperatures() {
+    use telemetry_core::sample::RawValues;
+    use telemetry_core::session::Attributed;
+    use telemetry_server::catalog::{channel_info, enrich, is_acevo};
+    let (ld, ldx) = telemetry_motec::synth::generate_dashboard(20, 10);
+    let mut s = import_ld(
+        InputFile {
+            file_name: "d.ld",
+            bytes: &ld,
+        },
+        Some(InputFile {
+            file_name: "d.ldx",
+            bytes: &ldx,
+        }),
+        &ImportOptions::default(),
+    )
+    .unwrap();
+    // one surface temperature channel exported as all zero
+    let k = s
+        .meta
+        .channels
+        .iter()
+        .position(|c| c.id == "motec.L_SURF_TEMP_LF")
+        .unwrap();
+    if let RawValues::F32(v) = &mut s.channels[k].raw {
+        v.iter_mut().for_each(|x| *x = 0.0);
+    }
+    let infos = |s: &telemetry_core::session::Session| {
+        let mut i: Vec<_> = s.meta.channels.iter().map(channel_info).collect();
+        enrich(&mut i, s);
+        i
+    };
+    let plain = infos(&s);
+    let g = plain.iter().find(|c| c.id == "motec.G_LAT").unwrap();
+    assert!(
+        g.unit_interpretation.is_none(),
+        "no rule without the simulator assertion"
+    );
+    let j = serde_json::to_value(g).unwrap();
+    assert!(
+        j.get("unit_interpretation").is_none(),
+        "v1 JSON unchanged when no rule applies"
+    );
+    assert!(plain[k].quality.iter().any(|q| q == "all_zero_unavailable"));
+    let other = plain
+        .iter()
+        .find(|c| c.id == "motec.C_SURF_TEMP_LF")
+        .unwrap();
+    assert!(
+        !other.quality.iter().any(|q| q == "all_zero_unavailable"),
+        "per channel, not global"
+    );
+    s.meta.identity.simulator = Some(Attributed::new("Assetto Corsa EVO", "user"));
+    let ac = infos(&s);
+    let g = ac.iter().find(|c| c.id == "motec.G_LAT").unwrap();
+    let u = g.unit_interpretation.as_ref().unwrap();
+    assert_eq!(
+        (u.unit, u.status, u.rule),
+        ("g", "inferred", "acevo-motec-g-1")
+    );
+    assert_eq!(g.source_unit, "m/s2", "the source unit is unchanged");
+    assert!(
+        is_acevo(Some("AC EVO"))
+            && is_acevo(Some("assetto corsa evo"))
+            && !is_acevo(Some("Assetto Corsa Competizione"))
+    );
+    // a simulator not asserted by the user never triggers the rule
+    s.meta.identity.simulator = Some(Attributed::new("Assetto Corsa EVO", "ld.header"));
+    assert!(infos(&s).iter().all(|c| c.unit_interpretation.is_none()));
+}

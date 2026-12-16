@@ -156,10 +156,11 @@ describe('grid', () => {
 });
 
 describe('registry', () => {
-  it('declares every DASHBOARD-002 widget', () => {
+  it('declares every DASHBOARD-002 widget and the SPEC-003 reference widgets', () => {
     expect(WIDGET_TYPES.sort()).toEqual(
-      ['data.quality', 'gear', 'input.bar', 'plot.gg', 'plot.timeseries', 'reference.delta', 'rpm', 'session.catalog', 'session.status', 'session.timeline', 'value.numeric', 'wheel.suspension', 'wheel.tyre'].sort(),
+      ['data.quality', 'gear', 'input.bar', 'plot.gg', 'plot.timeseries', 'reference.delta', 'reference.events', 'reference.select', 'reference.trace', 'rpm', 'session.catalog', 'session.status', 'session.timeline', 'value.numeric', 'wheel.suspension', 'wheel.tyre'].sort(),
     );
+    expect(REGISTRY.get('reference.delta')!.version).toBe(2);
     for (const d of REGISTRY.values()) {
       expect(validateConfig(d, d.defaults).issues, d.type).toEqual([]);
       expect(d.min.w).toBeLessThanOrEqual(d.size.w);
@@ -414,5 +415,39 @@ describe('sidebar (CR-006)', () => {
     const g = e.variant.widgets.find((w) => w.id === id)!;
     expect(straddles(g, 3)).toBe(false);
     expect(() => validateVariant(JSON.parse(JSON.stringify(e.variant)))).not.toThrow();
+  });
+});
+
+describe('SPEC-003 profile compatibility (ADR-0008 §2)', () => {
+  const legacy = (widgets: unknown[]) => ({
+    schema: 1,
+    id: 'user-legacy',
+    name: 'Legacy',
+    origin: 'preset-drive',
+    builtin: false,
+    updated: 1,
+    variants: { wide: { mode: 'fit', rows: 24, widgets } },
+  });
+  it('migrates the v1 delta placeholder to v2 with default config', () => {
+    const p = validateProfile(legacy([{ id: 'd', type: 'reference.delta', version: 1, x: 0, y: 0, w: 4, h: 6, config: {} }]));
+    const w = p.variants.wide!.widgets[0]!;
+    expect(w.version).toBe(2);
+    expect(w.config).toEqual({ show_speed: true, show_overlays: true });
+  });
+  it('leaves profiles without reference widgets byte-for-byte unchanged', () => {
+    const raw = legacy([{ id: 's', type: 'value.numeric', version: 1, x: 0, y: 0, w: 4, h: 6, config: { channel: 'motec.SPEED', label: 'Speed', unit: '', decimals: 0, min: null, max: null } }]);
+    const before = JSON.stringify(raw);
+    const p = validateProfile(structuredClone(raw));
+    expect(JSON.stringify({ ...raw, variants: p.variants })).toBe(before);
+  });
+  it('ships an editable Compare preset and keeps Drive at 24 fit rows', () => {
+    const cmp = presets().find((p) => p.id === 'preset-compare')!;
+    expect(cmp).toBeTruthy();
+    expect(() => validateProfile(cmp)).not.toThrow();
+    const types = new Set(Object.values(cmp.variants).flatMap((v) => v!.widgets.map((w) => w.type)));
+    for (const t of ['reference.select', 'reference.delta', 'reference.trace', 'reference.events']) expect(types.has(t)).toBe(true);
+    const d = presets().find((p) => p.id === 'preset-drive')!;
+    expect(d.variants.wide!.mode).toBe('fit');
+    expect(d.variants.wide!.rows).toBe(24);
   });
 });

@@ -60,8 +60,9 @@ for (const [w, h] of LANDSCAPE) {
         expect(b.y + b.h, `${b.id} bottom`).toBeLessThanOrEqual(h);
         expect(b.x + b.w, `${b.id} right`).toBeLessThanOrEqual(w);
       }
-      // Delta placeholder is never a number.
-      await expect(page.locator('[data-widget=drive-delta] .num')).toHaveText('—');
+      // Without a selected reference the delta never shows a number.
+      await expect(page.locator('[data-widget=drive-delta]')).toContainText('Select a reference');
+      await expect(page.locator('[data-widget=drive-delta] .num')).toHaveCount(0);
       await shot(page, 'drive');
       check();
       await ctx.close();

@@ -50,6 +50,19 @@ jobs:
           target/release/simtel import "$d/s.ld" --store "$d/st" --json
           target/release/simtel replay s-7a91e36555856997 --store "$d/st" --speed 10 --virtual-clock --json
           target/release/simtel doctor --deep --store "$d/st"
+          # SPEC-003B reference smoke (synthetic): migrate is idempotent on a
+          # new store, folder layout evidence, reference, offline comparison
+          target/release/simtel migrate --store "$d/st" --json
+          f="$d/in/Synthetic GT/Synthetic Circuit"; mkdir -p "$f"
+          target/release/simtel synth-ld --profile laps --out "$f/laps.ld"
+          target/release/simtel import "$f/laps.ld" --store "$d/st" --layout-from-folder --json
+          target/release/simtel intervals --store "$d/st" --json > "$d/iv.json"
+          read -r sid key < <(python3 -c 'import json,sys; v=[s for s in json.load(open(sys.argv[1])) if s["intervals"]]; s=[s for s in v if any(i["class"]=="consistent" for i in s["intervals"])][0]; k=[i["key"] for i in s["intervals"] if i["class"]=="consistent"]; print(s["session"], k[0])' "$d/iv.json")
+          target/release/simtel reference create "$sid" "$key" --store "$d/st" --label smoke
+          ref=$(target/release/simtel reference list --store "$d/st" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["reference"]["id"])')
+          key2=$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); s=[s for s in v if s["session"]==sys.argv[2]][0]; print([i["key"] for i in s["intervals"] if i["class"]=="consistent"][1])' "$d/iv.json" "$sid")
+          target/release/simtel compare "$sid" "$key2" --ref "$ref" --store "$d/st" --out "$d/cmp"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["payload"]["format"]=="simtel-comparison-1"; assert r["payload"]["slots"][0]["summary"]["end_pair"]' "$d/cmp/report.json"
 
   windows:
     name: windows (clippy, test)
@@ -144,6 +157,26 @@ jobs:
             web/test-results/results.json
           retention-days: 14
 
+  # SPEC-003A research tests (synthetic only) with the pinned numpy, in a
+  # throwaway virtual environment. Python is a research/CI tool only; the
+  # product has no Python dependency.
+  research:
+    name: research (pinned synthetic tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: pinned environment
+        run: |
+          python3 --version
+          python3 -m venv "$RUNNER_TEMP/rv"
+          "$RUNNER_TEMP/rv/bin/pip" install --disable-pip-version-check --no-input numpy==2.4.6
+      - name: research unit tests (synthetic)
+        working-directory: research
+        run: '"$RUNNER_TEMP/rv/bin/python" -m unittest discover -s tests -v'
+
   deny:
     name: cargo-deny (advisories, licenses, bans, sources)
     runs-on: ubuntu-24.04
@@ -162,7 +195,7 @@ jobs:
   # release.yml (tag push), from these artifacts.
   package:
     name: package (${{ matrix.target }})
-    needs: [linux, windows, deny, web, e2e]
+    needs: [linux, windows, deny, web, e2e, research]
     strategy:
       fail-fast: false
       matrix:

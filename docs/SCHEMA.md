@@ -10,7 +10,12 @@ The normalized model implements `TELEMETRY.md` in `crates/telemetry-core`.
 | Unit table | `units-2` | `telemetry-core::units` | any entry is added or changed; the version is stored with every resolved unit |
 | Mapping table | `builtin-0` (no rules) | `telemetry-core::canonical` | rules are added or changed; the version is stored per mapped channel |
 | LD reader | `ld-reader-1` | `telemetry-motec` | decoding behaviour changes |
-| Catalog | `1` | `telemetry-storage` (`store_meta.catalog_version`) | the SQLite schema changes |
+| Catalog | `2` (v0.0.3 candidate; `1` in v0.0.2) | `telemetry-storage` (`store_meta.catalog_version`) | the SQLite schema changes; `1 -> 2` only by `simtel migrate` |
+| Derived cache | `STDRV001` | `telemetry-storage::v2` | the derived file layout changes |
+| Analysis rules | `odometer-1`, `curvature-1`, `anchors-1`, `align-1`, `laps-1`, `overlap-1`, `metrics-1`, `roles-1` | `telemetry-analysis` (`rule_versions()`) | any parameter or behaviour of the rule changes; stored with every result and reference identity |
+| Reference identity | `ref-identity-1` | `telemetry-reference::refs` | the identity inputs change |
+| Comparison report | `simtel-comparison-1` | `telemetry-reference::compare` | the report payload changes |
+| Wire protocol | `2` and `1` | `telemetry-server` (`docs/PROTOCOL-003.md`, `docs/PROTOCOL-002.md`) | negotiated per connection |
 | Chunk file | `STDATA01`, format 1 | `telemetry-storage::chunk` | the binary layout changes |
 | Raw recorder | `STRAW001`, version 1 | `telemetry-acevo::raw` | the binary layout changes |
 
@@ -19,9 +24,10 @@ The normalized model implements `TELEMETRY.md` in `crates/telemetry-core`.
 * Readers reject an unknown schema **major** version
   (`SchemaVersion::is_readable`). They accept any minor version of a known
   major and ignore unknown fields.
-* A store with a different catalog version is refused (`StoreError::Incompatible`),
-  never migrated silently. Migrations will be explicit commands once a second
-  version exists.
+* A store with an unknown catalog version is refused (`StoreError::Incompatible`),
+  never migrated silently. A version-1 store is refused for writing
+  (`NeedsMigration`) and readable in compatibility mode; `simtel migrate`
+  is the only migration path (`docs/MIGRATION-003.md`).
 * Unit, mapping and reader versions are provenance. They do not gate reading,
   but they are shown by `inspect` and kept in exports.
 

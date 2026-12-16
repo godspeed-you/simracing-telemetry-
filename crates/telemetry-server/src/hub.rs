@@ -1451,7 +1451,8 @@ impl Hub {
                 return Err(Reject::NotReady);
             }
         };
-        let infos: Vec<ChannelInfo> = session.meta.channels.iter().map(channel_info).collect();
+        let mut infos: Vec<ChannelInfo> = session.meta.channels.iter().map(channel_info).collect();
+        crate::catalog::enrich(&mut infos, &session);
         let channels_json = serde_json::to_string(&infos).unwrap_or_else(|_| "[]".into());
         let by_id = infos.iter().map(|c| (c.id.clone(), c.index)).collect();
         let n = infos.len();

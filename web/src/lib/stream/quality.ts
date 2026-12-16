@@ -60,6 +60,8 @@ export function valueState(ch: ChannelInfo | undefined, latest: Latest | undefin
   if (!s.lifecycle || s.lifecycle === 'idle' || !s.hasSchema) return mk('idle');
   if (!ch) return mk('missing');
   if (ch.status !== 'available') return mk('unsupported', NaN, NaN, ch.unsupported_reason ? `unsupported: ${ch.unsupported_reason}` : 'unsupported');
+  // Source-specific: exported as all zero in this session (ADR-0008 §4).
+  if (ch.quality.includes('all_zero_unavailable')) return mk('unsupported', NaN, NaN, 'not exported in this session (all zero)');
   if (!latest) return mk('nodata');
   const age = s.positionNs - latest.t;
   if (latest.q === V_INVALID) return mk('invalid', NaN, age);

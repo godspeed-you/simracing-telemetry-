@@ -1,12 +1,13 @@
 # Architecture
 Status: proposed target architecture; ADRs record rationale. The v0.0.1
-release (SPEC-001, replay-only) and the v0.0.2 release (SPEC-002,
-replay-only server and dashboard) implement the parts listed under
-"Implementation status" below. Everything else in this document is still
-design, not implementation.
+release (SPEC-001, replay-only), the v0.0.2 release (SPEC-002,
+replay-only server and dashboard) and the SPEC-003B candidate on branch
+`spec-003/reference-engine` (replay-only reference engine, not released)
+implement the parts listed under "Implementation status" below.
+Everything else in this document is still design, not implementation.
 
 ## Components
-Rust workspace: `telemetry-core` (units, samples, sessions, capabilities, source contracts), `telemetry-motec` (LD/LDX and optional CSV), `telemetry-replay` (virtual clock), `telemetry-storage` (SQLite metadata + immutable compressed chunks), `telemetry-analysis` (pure algorithms), `telemetry-server` (Axum HTTP/WS), `telemetry-acevo` (Windows adapter), `telemetry-windows` (lifecycle), `telemetry-cli` (single binary). Avoid empty crates until needed. Svelte/TypeScript frontend, project-owned Canvas 2D plot renderer (uPlot rejected because it needs one shared x-array; ADR-0004); static build embedded in executable. No Node or Python runtime dependency in release. Linux supports import, replay, server and analysis; Windows adds native acquisition. Adapter dependencies must not enter core.
+Rust workspace: `telemetry-core` (units, samples, sessions, capabilities, source contracts), `telemetry-motec` (LD/LDX and optional CSV), `telemetry-replay` (virtual clock), `telemetry-storage` (SQLite metadata + immutable compressed chunks), `telemetry-analysis` (pure algorithms), `telemetry-reference` (reference service over the store, shared by CLI and server), `telemetry-server` (Axum HTTP/WS), `telemetry-acevo` (Windows adapter), `telemetry-windows` (lifecycle), `telemetry-cli` (single binary). Avoid empty crates until needed. Svelte/TypeScript frontend, project-owned Canvas 2D plot renderer (uPlot rejected because it needs one shared x-array; ADR-0004); static build embedded in executable. No Node or Python runtime dependency in release. Linux supports import, replay, server and analysis; Windows adds native acquisition. Adapter dependencies must not enter core.
 
 Research code (`research/`, SPEC-003A) is outside the workspace and the release: a Python study library and an LD dump tool used to evaluate algorithms. The product never imports it; algorithms adopted for SPEC-003B are re-implemented in Rust (`docs/design/REFERENCE-ENGINE-PROPOSAL.md`).
 
@@ -44,10 +45,29 @@ Evidence: `docs/evidence/SPEC-001.md` and `docs/evidence/SPEC-002.md`.
 | `telemetry-cli` (`simtel`) | yes | CLI integration tests incl. parallel processes | no | — |
 | `telemetry-server`: Axum/hyper HTTP + WebSocket, one shared replay hub (30/60 Hz ticks, per-client replaceable frame slot + bounded reliable queue, epochs), catalog over read-only store handles, pairing/roles/CSRF/Host-Origin policy, optional rustls TLS, embedded assets (ADR-0004, `docs/PROTOCOL-002.md`) | yes | unit tests, Rust/TS golden vectors, 17 integration tests (security, fanout and slow clients, control path, epochs, source switch under load, shutdown bound, CLI import while serving); release smoke and real-data benchmarks and 30-min soak (Linux, local) | internal review only (`docs/evidence/SPEC-002.md` §review); no independent review yet | native live source (SPEC-005); reverse-proxy deployment |
 | Frontend (`web/`): Svelte 5 + TypeScript, telemetry store with bounded rings, typed widget registry (13 widgets), layout schema/profiles/editor, Canvas plots (`docs/WIDGETS-002.md`) | yes | vitest unit tests; Playwright Chromium e2e at 800×480 to 2560×1440, DPR 1/2, touch and keyboard; WebKit smoke in CI only | no | physical tablet (SPEC-005); reference/delta widgets (SPEC-003) |
-| `telemetry-analysis`, `telemetry-windows` | **no** | — | — | SPEC-003 to SPEC-005; constraints in `docs/SPEC-002-003-CONSTRAINTS.md` |
+| `telemetry-analysis` (SPEC-003B candidate): versioned odometer, curvature grid, anchors, causal comparator with bounded corrections, reference laps, interval facts/classes, relations, metrics, synthetic model (ADR-0006) | candidate branch | R01/R02/R06 synthetic gates incl. negative controls, generated-track sweeps | Python research cross-check (CI research job) | verified position provider (SPEC-005) |
+| `telemetry-reference` (SPEC-003B candidate): session analysis, relation index, families, layout identity, classification, references (identity, validation, cache), offline comparison and reports (ADR-0005) | candidate branch | service tests; R03 real-corpus regression (local, private) | real corpus against SPEC-003A research outputs | — |
+| `telemetry-storage` catalog v2 (SPEC-003B candidate): explicit migration, evidence/relations/overrides/references/selection tables, derived cache | candidate branch | R07 migration tests on a real v1 store written by the released v0.0.2 binary | legacy-binary refusal with the released v0.0.2 binary (local) | — |
+| `telemetry-server` protocol 2 and `/api/v2` (SPEC-003B candidate): shared comparison on the replay pump, comparison frames/corrections/snapshots, offline compare/export (ADR-0007, `docs/PROTOCOL-003.md`) | candidate branch | integration tests incl. replay/offline equivalence, epoch ordering, roles, limits, v1 compatibility; Rust/TS v2 golden vectors | no independent review yet | — |
+| Frontend reference widgets (SPEC-003B candidate): `reference.delta` v2, `reference.trace`, `reference.events`, `reference.select`, Compare preset, G-G unit correction (ADR-0008) | candidate branch | vitest; Playwright at 5 viewports × DPR 1/2 | no | physical tablet (SPEC-005) |
+| `telemetry-windows` | **no** | — | — | SPEC-005 |
 
 Concurrency contracts that later milestones build on: store ownership and
 locking in `docs/STORAGE.md`, replay control semantics in `docs/REPLAY.md`.
+
+## Reference comparison (SPEC-003B)
+
+`telemetry-analysis` is pure (no I/O, no async). One causal comparator
+consumes current samples in time order; the server drives it from the
+stored session with the replay position as the clock, so the finalized
+replay result is bit-identical to the offline comparison (the fold of the
+same events). The reference side is a precomputed past interval. Anchors
+are confirmed only after their full right-side window; between anchors
+the output is provisional for at most 300 m, then unavailable; accepted
+anchors issue revision-numbered, bounded corrections. Seeks rebuild by
+bounded prefix replay. `telemetry-reference` keeps every store-facing
+rule (identity, eligibility, compatibility, caching) in one place for the
+CLI and the server. See ADR-0005 to ADR-0008 and `docs/PROTOCOL-003.md`.
 
 ## Data path
 Source produces typed envelopes with monotonic acquisition time, source timestamp if available, sequence, channel validity, session identity and capabilities. Recorder subscribes before display decimation. Analysis consumes timestamped data without UI coupling. Bounded queues; acquisition never waits for a slow browser. Recorder overflow must emit explicit gap events and mark recording incomplete, not silently lose samples. Fanout coalesces stale display samples; reliable control/session events separate from replaceable samples. Disconnects invalidate data, reconnect sends fresh snapshot and schema. Use virtual clock for deterministic replay, no wall-clock dependencies in analysis.

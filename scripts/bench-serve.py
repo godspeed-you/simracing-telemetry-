@@ -4,6 +4,12 @@
     python3 scripts/bench-serve.py --bin target/release/simtel --store STORE \
         --session ID [--seconds 60] [--clients 3] [--slow 1] [--rate 60] \
         [--speed 1] [--channels drive|engineer|all] [--idle-seconds 0] [--json OUT]
+        [--comparison]
+
+With --comparison the clients negotiate protocol 2 and opt in to the
+SPEC-003B comparison stream (the store's shared selection must be set);
+comparison frames and reliable comparison messages are counted
+separately and their bytes are included in the client totals.
 
 Starts the server (loopback, --session --autoplay), connects N healthy
 WebSocket clients and optional slow clients (tiny receive buffer, never
@@ -93,9 +99,11 @@ def pct(xs, p):
 
 
 class Client(threading.Thread):
-    def __init__(self, addr, channels, rate, stop):
+    def __init__(self, addr, channels, rate, stop, comparison=False):
         super().__init__(daemon=True)
         self.addr, self.channels, self.rate, self.stop = addr, channels, rate, stop
+        self.comparison = comparison
+        self.cmp_frames, self.cmp_bytes, self.cmp_texts, self.cmp_corrections, self.cmp_state = 0, 0, 0, 0, None
         self.arrivals, self.gaps, self.bytes, self.lat_flush, self.lat_ingest = [], 0, 0, [], []
         self.offsets, self.pings, self.close_code, self.error = [], {}, None, None
         self.last_seq = None
@@ -104,7 +112,10 @@ class Client(threading.Thread):
     def run(self):
         try:
             s = ws_connect(self.addr)
-            send_text(s, {'type': 'hello', 'protocols': [1], 'rate_hz': self.rate, 'channels': self.channels})
+            hello = {'type': 'hello', 'protocols': [2, 1] if self.comparison else [1], 'rate_hz': self.rate, 'channels': self.channels}
+            if self.comparison:
+                hello['comparison'] = True
+            send_text(s, hello)
             s.settimeout(1)
             next_ping = 0.0
             while not self.stop.is_set():
@@ -120,7 +131,10 @@ class Client(threading.Thread):
                     continue
                 t = time.monotonic()
                 self.bytes += n
-                if op == 2:
+                if op == 2 and len(p) >= 2 and p[1] == 2:
+                    self.cmp_frames += 1
+                    self.cmp_bytes += n
+                elif op == 2:
                     seq = struct.unpack_from('<Q', p, 16)[0]
                     flags = struct.unpack_from('<H', p, 2)[0]
                     flush_us, ingest_us = struct.unpack_from('<QQ', p, 32)
@@ -137,6 +151,13 @@ class Client(threading.Thread):
                             self.lat_ingest.append((t * 1e6 - (ingest_us - off)) / 1000)
                 elif op == 1:
                     m = json.loads(p)
+                    if str(m.get('type', '')).startswith('comparison'):
+                        self.cmp_texts += 1
+                        self.cmp_bytes += n
+                        if m['type'] == 'comparison_correction':
+                            self.cmp_corrections += 1
+                        if m['type'] == 'comparison_state':
+                            self.cmp_state = m.get('status')
                     if m.get('type') == 'pong' and m['nonce'] in self.pings:
                         t0 = self.pings.pop(m['nonce'])
                         rtt = t - t0
@@ -206,6 +227,7 @@ def main():
     ap.add_argument('--idle-seconds', type=float, default=0)
     ap.add_argument('--warmup', type=float, default=3)
     ap.add_argument('--json')
+    ap.add_argument('--comparison', action='store_true')
     a = ap.parse_args()
     chans = {'drive': DRIVE, 'engineer': ENGINEER, 'all': None}[a.channels]
 
@@ -224,13 +246,14 @@ def main():
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     addr = json.loads(p.stdout.readline())['addr']
     stop = threading.Event()
-    clients = [Client(addr, chans, a.rate, stop) for _ in range(a.clients)]
+    clients = [Client(addr, chans, a.rate, stop, a.comparison) for _ in range(a.clients)]
     slows = [Slow(addr, stop) for _ in range(a.slow)]
     for c in clients + slows:
         c.start()
     time.sleep(a.warmup)
     for c in clients:  # measure only after warm-up
         c.arrivals.clear(); c.lat_flush.clear(); c.lat_ingest.clear(); c.gaps = 0; c.bytes = 0; c.decimated = 0
+        c.cmp_frames = 0; c.cmp_bytes = 0; c.cmp_texts = 0; c.cmp_corrections = 0
     samples = []
     t0 = time.monotonic()
     cpu = sample_for(p.pid, a.seconds, samples)
@@ -263,6 +286,8 @@ def main():
             'flush_to_recv_ms': {'p50': pct(c.lat_flush, .5) and round(pct(c.lat_flush, .5), 2), 'p95': pct(c.lat_flush, .95) and round(pct(c.lat_flush, .95), 2)},
             'ingest_to_recv_ms': {'p50': pct(c.lat_ingest, .5) and round(pct(c.lat_ingest, .5), 2), 'p95': pct(c.lat_ingest, .95) and round(pct(c.lat_ingest, .95), 2)},
             'clock_uncertainty_ms': rtt and round(rtt / 2, 3), 'close_code': c.close_code, 'error': c.error,
+            'comparison': {'state': c.cmp_state, 'frames_per_s': round(c.cmp_frames / dur, 2), 'messages': c.cmp_texts, 'corrections': c.cmp_corrections,
+                           'mbit_per_s': round(8 * c.cmp_bytes / dur / 1e6, 3)} if a.comparison else None,
         })
     report['clients'] = out
     report['slow_clients'] = [{'error': s.error} for s in slows]

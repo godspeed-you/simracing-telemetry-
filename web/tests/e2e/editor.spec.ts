@@ -11,7 +11,10 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => srv.stop());
 
-const ALL = ['Numeric value', 'Gear', 'RPM bar', 'Pedal / input bar', 'Time-series plot', 'Source status', 'Session browser', 'Session timeline', 'Data quality', 'Delta (SPEC-003)', 'Tyres', 'Suspension travel', 'G-G scatter'];
+const ALL = ['Numeric value', 'Gear', 'RPM bar', 'Pedal / input bar', 'Time-series plot', 'Source status', 'Session browser', 'Session timeline', 'Data quality', 'Delta (estimated)', 'Tyres', 'Suspension travel', 'G-G scatter'];
+// SPEC-003B reference widgets (added in their own test: together with all
+// of the above they do not fit the 64-row grid on top of Drive).
+const REFERENCE = ['Reference trace', 'Reference events', 'Reference selection'];
 
 async function open(page: Page) {
   await page.goto(srv.url);
@@ -30,6 +33,25 @@ function noCommands(page: Page): () => void {
   });
   return () => expect(cmds, 'editing must not send replay commands').toEqual([]);
 }
+
+test('the reference widgets can be added from the palette', async ({ browser }) => {
+  const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+  const page = await ctx.newPage();
+  const check = guard(page, srv.url.slice(0, -1), [/Failed to load resource/]);
+  await open(page);
+  await startEdit(page);
+  await page.getByLabel('Height').selectOption('scroll');
+  const before = (await widgetBoxes(page)).length;
+  for (const title of REFERENCE) {
+    await page.getByRole('button', { name: new RegExp(`^\\+ ${title}`) }).click();
+  }
+  const boxes = await widgetBoxes(page);
+  expect(boxes.length).toBe(before + REFERENCE.length);
+  assertNoOverlap(boxes);
+  await expect(page.locator('.unsupported')).toHaveCount(0);
+  check();
+  await ctx.close();
+});
 
 test('editing a preset creates a user copy; every widget can be added, configured and removed', async ({ browser }) => {
   const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });

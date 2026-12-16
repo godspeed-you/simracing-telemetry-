@@ -179,3 +179,24 @@ pub fn generate(sims: &[Sim], reset_lap: Option<usize>) -> SynthSession {
 pub fn default_session() -> SynthSession {
     generate(&default_laps(), Some(3))
 }
+
+/// A second, different session on the same circuit (other lines and noise
+/// seeds, four clean laps): `simtel synth-ld --profile laps-alt`.
+pub fn alt_session() -> SynthSession {
+    let sims: Vec<Sim> = (0..4u64)
+        .map(|k| Sim {
+            line: Line {
+                amplitude: 1.5 + 0.5 * k as f64,
+                seed: 20 + k,
+            },
+            sensor: Sensor::noisy(30 + k),
+            pert: if k == 2 {
+                Perturbation::research()
+            } else {
+                Perturbation::default()
+            },
+            ..Sim::default()
+        })
+        .collect();
+    generate(&sims, None)
+}

@@ -80,8 +80,9 @@ test.describe('data integrity', () => {
     expect(found, 'a valid zero brake sample is displayed as 0.0').toBe(true);
     // Gear has unknown unit "no": raw, labelled unverified.
     await expect(page.locator('[data-widget=w-gear] .meta')).toContainText('R/N mapping unverified');
-    // Plot: G (m/s² → g), % and raw gear use three separate panes/legends.
-    await expect(page.locator('[data-widget=w-plot] .lunit')).toHaveText(['g', '%', 'no (raw)']);
+    // Plot: G (source m/s², never converted to g by default since SPEC-003B,
+    // ADR-0008 §4), % and raw gear use three separate panes/legends.
+    await expect(page.locator('[data-widget=w-plot] .lunit')).toHaveText(['m/s²', '%', 'no (raw)']);
     await expect(page.locator('[data-widget=w-plot] .lmeta').last()).toContainText('step');
     // Play and check the invalid samples arrive as invalid in the stream.
     await seek(page, 9_000_000_000);

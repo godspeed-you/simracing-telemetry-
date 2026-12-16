@@ -1,4 +1,4 @@
-# Operating `simtel serve` (v0.0.2, replay only)
+# Operating `simtel serve` (v0.0.3 candidate, replay only)
 
 `simtel serve` serves the dashboard and a replay stream of sessions already in the local store.
 - It has **no live simulator source**. Native AC EVO acquisition is SPEC-005 and is unverified.
@@ -161,3 +161,65 @@ The server logs aggregate counters only, never per frame. Runtime log lines cont
 | “… (server client limit reached)” | more than `--max-clients` streaming tabs |
 | top bar “Not authorized” / pairing screen | logout, revocation, expiry or server restart; pair again |
 | top bar “Incompatible — reload” | browser has a cached page from another build or protocol; reload |
+
+## 8. References and comparison (SPEC-003B)
+
+Everything here is an **estimate on recorded replays**: "anchored" means
+matched curvature features of the two recordings, not a verified track
+position; marker-to-marker durations are not official lap times; there is
+no personal best, valid-lap or Bridge-to-Gantry claim anywhere.
+
+### Workflow
+
+```sh
+simtel migrate --backup /path/to/backups        # once, for a v0.0.2 store
+simtel import "Car/Layout/run.ld" --layout-from-folder   # or --layout SLUG
+simtel intervals                                 # classes and reasons per interval
+simtel reference create s-… 1:…:…  --label "Ref A"   # only consistent intervals
+simtel reference select r-… [r-… r-… r-…]        # primary first, up to 3 overlays
+simtel serve --browser-control                   # the operator may also select in the browser
+simtel compare s-… 2:…:… --ref r-… --out DIR     # offline report (JSON + CSV)
+```
+
+* `simtel import` indexes relations and interval facts after every import
+  (`--no-analyze` skips it; `simtel analyze` catches up, e.g. after
+  `migrate`).
+* Layout identity needs evidence: folder names (`--layout-from-folder`),
+  the `--layout` flag, or an owner assignment (`simtel layout assign`).
+  Disagreeing evidence or none fails closed until you assign.
+* References re-validate whenever identity inputs change (a different
+  LDX sidecar, layout assignment, mapping, rule version): affected ones
+  become `orphaned` with the reason; telemetry is never deleted.
+
+### Dashboard
+
+The **Compare** preset holds the selection and interval evidence (sidebar),
+the estimated delta, traces against reference distance and the offline
+event table with export. Drive's delta tile shows the primary reference's
+estimate. Only an operator (browser control) or the CLI changes the shared
+selection; viewers may hide overlays locally and run read-only offline
+comparisons. The live comparison is causal: after an anchor is confirmed
+(about 200 m after it) earlier output is corrected; between anchors the
+live delta is provisional for at most 300 m and otherwise unavailable with
+the reason shown. On synthetic laps about a quarter of a live lap carries
+a value before correction, on the real BMW laps about 35 %
+(`docs/evidence/SPEC-003B.md`); the corrected and offline results cover
+the whole interval.
+
+### Protocol, limits, compatibility
+
+* Protocol 2 (`docs/PROTOCOL-003.md`) is negotiated; v1 clients are served
+  exactly as by v0.0.2.
+* Global limits: 4 references per comparison, one offline comparison or
+  export at a time, one reference build at a time, 2 offline requests per
+  second; offline responses up to 4 MiB (export 16 MiB). Busy requests get
+  HTTP 429 and are never queued.
+* G-G and acceleration values are never converted. With `--simulator
+  "Assetto Corsa EVO"` at import, `G_LAT`/`G_LON` are labelled "g
+  (inferred, export label m/s², unverified)" (rule `acevo-motec-g-1`);
+  otherwise the source unit is shown as unverified. Tyre surface
+  temperatures that are all zero in a session show as "not exported in this
+  session".
+* A v0.0.2 store is served in read-only compatibility mode until migrated;
+  the v0.0.2 binary refuses a migrated store (`docs/MIGRATION-003.md`).
+
