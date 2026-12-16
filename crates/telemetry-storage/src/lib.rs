@@ -7,7 +7,15 @@
 //! <root>/sessions/<id>.stdata  immutable chunk file per session (see `chunk`)
 //! <root>/tmp/                  in-progress writes; stale ones removed by recovery
 //! <root>/store.lock            writer lock (never deleted; content unused)
+//! <root>/derived/<key>.drv     bounded derived cache (catalog v2, see `v2`)
 //! ```
+//!
+//! Catalog version 2 (ADR-0005) adds layout evidence, the relation index,
+//! family overrides, references, the shared selection and the derived
+//! cache. A v1 store is migrated only by [`v2::migrate`] (`simtel
+//! migrate`); [`Store::open`] refuses it with [`StoreError::NeedsMigration`]
+//! and [`Store::open_read_only`] opens it in compatibility mode (v2
+//! features report [`StoreError::NotMigrated`]).
 //!
 //! Write protocol: data file written to `tmp/`, fsynced, renamed into
 //! `sessions/`, directory fsynced, then all catalog rows are inserted in one
@@ -42,6 +50,9 @@
 //!   shares).
 
 pub mod chunk;
+pub mod v2;
+
+pub use v2::{ImportEvidence, MigrateFault, MigrateReport, layout_slug, migrate};
 
 use chunk::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -58,7 +69,7 @@ use telemetry_core::session::{Session, SessionId, SessionMeta};
 use telemetry_core::{SCHEMA_VERSION, SchemaVersion};
 
 /// Catalog (SQLite) layout version.
-pub const CATALOG_VERSION: i64 = 1;
+pub const CATALOG_VERSION: i64 = 2;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -86,6 +97,12 @@ pub enum StoreError {
     ReadOnly,
     /// No store (catalog) exists at this path.
     NoStore(PathBuf),
+    /// A v1 (v0.0.2) catalog: run `simtel migrate` before writing.
+    NeedsMigration {
+        found: i64,
+    },
+    /// A v2 feature was used on a v1 store opened in compatibility mode.
+    NotMigrated,
     /// Injected fault (tests only).
     Fault(&'static str),
 }
@@ -111,6 +128,13 @@ impl fmt::Display for StoreError {
             ),
             StoreError::ReadOnly => f.write_str("store was opened read-only"),
             StoreError::NoStore(p) => write!(f, "no store at {}", p.display()),
+            StoreError::NeedsMigration { found } => write!(
+                f,
+                "store catalog version {found} must be migrated to {CATALOG_VERSION}: run `simtel migrate --backup DIR` (no automatic migration)"
+            ),
+            StoreError::NotMigrated => f.write_str(
+                "store_not_migrated: this store has catalog version 1; run `simtel migrate` to use references and analysis",
+            ),
             StoreError::Fault(p) => write!(f, "injected fault at {p}"),
         }
     }
@@ -306,6 +330,8 @@ pub struct Store {
     conn: Connection,
     opts: StoreOptions,
     read_only: bool,
+    /// Catalog layout version (1 only for read-only compatibility handles).
+    layout_version: i64,
     /// Recovery done by `insert_session` since the last
     /// [`Store::take_recovery_report`].
     recovered: ReconcileReport,
@@ -467,12 +493,17 @@ impl Store {
             .optional()?;
         match existing {
             None => {
-                conn.execute(
+                // A new store is created directly at the current version.
+                let tx = conn.unchecked_transaction()?;
+                tx.execute_batch(v2::V2_DDL)?;
+                tx.execute(
                     "INSERT INTO store_meta(key,value) VALUES('catalog_version',?1)",
                     [CATALOG_VERSION.to_string()],
                 )?;
+                tx.commit()?;
             }
             Some(v) if v == CATALOG_VERSION.to_string() => {}
+            Some(v) if v == "1" => return Err(StoreError::NeedsMigration { found: 1 }),
             Some(v) => {
                 return Err(StoreError::Incompatible(format!(
                     "catalog version {v}, this build supports {CATALOG_VERSION}"
@@ -484,6 +515,7 @@ impl Store {
             conn,
             opts,
             read_only: false,
+            layout_version: CATALOG_VERSION,
             recovered: ReconcileReport::default(),
         };
         let report = store.reconcile(&lock)?;
@@ -511,20 +543,24 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        match v {
-            Some(v) if v == CATALOG_VERSION.to_string() => {}
+        let layout_version = match v {
+            Some(v) if v == CATALOG_VERSION.to_string() => CATALOG_VERSION,
+            // v0.0.2 store: sessions, replay and catalog work; v2 features
+            // report `NotMigrated` (compatibility mode, ADR-0005 §1).
+            Some(v) if v == "1" => 1,
             Some(v) => {
                 return Err(StoreError::Incompatible(format!(
                     "catalog version {v}, this build supports {CATALOG_VERSION}"
                 )));
             }
             None => return Err(StoreError::NoStore(root.to_path_buf())),
-        }
+        };
         Ok(Store {
             root: root.to_path_buf(),
             conn,
             opts,
             read_only: true,
+            layout_version,
             recovered: ReconcileReport::default(),
         })
     }
@@ -608,6 +644,17 @@ impl Store {
     /// Holds the write lock for the whole operation; stale leftovers of
     /// crashed imports are cleaned up first (safe under the lock).
     pub fn insert_session(&mut self, session: &Session) -> Result<InsertOutcome> {
+        self.insert_session_with(session, &ImportEvidence::default())
+    }
+
+    /// [`Store::insert_session`] plus import layout evidence (folder names),
+    /// written in the same transaction. A re-import of identical bytes adds
+    /// missing folder evidence to the existing session.
+    pub fn insert_session_with(
+        &mut self,
+        session: &Session,
+        evidence: &ImportEvidence,
+    ) -> Result<InsertOutcome> {
         if self.read_only {
             return Err(StoreError::ReadOnly);
         }
@@ -635,6 +682,10 @@ impl Store {
             )
             .optional()?
         {
+            drop(lock);
+            if evidence.layout_folder.is_some() {
+                self.add_import_evidence(&id, evidence)?;
+            }
             return Ok(InsertOutcome::AlreadyPresent(SessionId(id)));
         }
         if session.channels.len() != meta.channels.len() {
@@ -751,6 +802,7 @@ impl Store {
                 ])?;
             }
         }
+        v2::insert_import_evidence(&tx, meta, evidence)?;
         if fault == Some(FaultPoint::BeforeCommit) {
             // Dropping `tx` rolls back.
             return Err(StoreError::Fault("before-commit"));
@@ -1053,6 +1105,27 @@ impl Store {
 
     /// Load a complete session, verifying every chunk checksum.
     pub fn load(&self, id: &SessionId) -> Result<Session> {
+        let (meta, channels) = self.load_impl(id, None)?;
+        Ok(Session { meta, channels })
+    }
+
+    /// Load only the channels with the given descriptor indices (verifying
+    /// their chunks), in index order. Unknown indices are ignored. Used by
+    /// the analysis service, which needs a handful of channels of a
+    /// 78-channel session.
+    pub fn load_channels(
+        &self,
+        id: &SessionId,
+        indices: &[usize],
+    ) -> Result<(SessionMeta, Vec<ChannelData>)> {
+        self.load_impl(id, Some(indices))
+    }
+
+    fn load_impl(
+        &self,
+        id: &SessionId,
+        want: Option<&[usize]>,
+    ) -> Result<(SessionMeta, Vec<ChannelData>)> {
         let meta = self.meta(id)?;
         let (file, _, len, status) = self.session_file(id)?;
         if status != "complete" {
@@ -1080,6 +1153,10 @@ impl Store {
         let mut channels = Vec::with_capacity(meta.channels.len());
         let mut rows_it = rows.iter().peekable();
         for (ci, (desc, layout)) in meta.channels.iter().zip(&layouts).enumerate() {
+            if want.is_some_and(|w| !w.contains(&ci)) {
+                while rows_it.next_if(|r| r.channel as usize == ci).is_some() {}
+                continue;
+            }
             let t = desc
                 .scalar_type
                 .unwrap_or(telemetry_core::channel::ScalarType::I16);
@@ -1139,7 +1216,7 @@ impl Store {
                 detail: "chunks reference unknown channels".into(),
             });
         }
-        Ok(Session { meta, channels })
+        Ok((meta, channels))
     }
 
     /// Verify the data file hash and every chunk without building the session.

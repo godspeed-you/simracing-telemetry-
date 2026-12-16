@@ -39,3 +39,8 @@ web/test-results/
 web/playwright-report/
 web/.vite/
 __pycache__/
+# Exception (exact files only): the SYNTHETIC catalog v1 fixture created by
+# the released v0.0.2 binary from `simtel synth-ld` (R07 migration tests;
+# provenance and audit in tests/fixtures/v1-store-v0.0.2/README.md).
+!/crates/telemetry-storage/tests/fixtures/v1-store-v0.0.2/catalog.sqlite
+!/crates/telemetry-storage/tests/fixtures/v1-store-v0.0.2/sessions/s-7a91e36555856997.stdata
