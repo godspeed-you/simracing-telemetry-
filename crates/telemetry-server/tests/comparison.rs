@@ -545,3 +545,71 @@ fn unit_interpretation_and_all_zero_surface_temperatures() {
     s.meta.identity.simulator = Some(Attributed::new("Assetto Corsa EVO", "ld.header"));
     assert!(infos(&s).iter().all(|c| c.unit_interpretation.is_none()));
 }
+
+/// CR-012: authentication and authorization precede every state-dependent
+/// check. Unauthorized requests get the same answer whatever the epoch,
+/// the references or the resource ids they carry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unauthorized_requests_reveal_no_state() {
+    watchdog(120, async {
+        let fx = laps_fixture(false);
+        let mut cfg = lan_cfg(&fx.store);
+        cfg.browser_control = true;
+        let r = start(cfg).await;
+        let (vc, vx) = pair(&r, r.codes.viewer.as_deref().unwrap()).await;
+        let (oc, _ox) = pair(&r, r.codes.operator.as_deref().unwrap()).await;
+        let cur = r.hub.epoch();
+        let bodies = [
+            serde_json::json!({"references":[fx.reference],"epoch":cur}),
+            serde_json::json!({"references":[fx.reference],"epoch":cur + 7}),
+            serde_json::json!({"references":[fx.reference],"epoch":"x"}),
+            serde_json::json!({"references":["r-0000000000000000"]}),
+            serde_json::json!({"references":["not-a-reference"],"epoch":cur}),
+            serde_json::json!({"unexpected":true}),
+        ];
+        // (cookie, csrf) of: anonymous, viewer with CSRF, operator without CSRF
+        let callers: [(Option<&str>, Option<&str>); 3] =
+            [(None, None), (Some(&vc), Some(&vx)), (Some(&oc), None)];
+        for (cookie, csrf) in callers {
+            let answers: Vec<(u16, String)> = {
+                let mut v = Vec::new();
+                for b in &bodies {
+                    let resp = post(&r, "/api/v2/comparison", &b.to_string(), cookie, csrf).await;
+                    v.push((resp.status, resp.body));
+                }
+                v
+            };
+            assert!(
+                answers.iter().all(|a| a == &answers[0]),
+                "caller {:?}: answers differ: {answers:?}",
+                cookie.map(|_| "session")
+            );
+            assert!(matches!(answers[0].0, 401 | 403), "{answers:?}");
+            assert!(!answers[0].1.contains("stale_epoch"));
+            // the other mutating routes: existing and unknown ids alike
+            for path in [
+                format!("/api/v2/references/{}/retire", fx.reference),
+                "/api/v2/references/r-0000000000000000/retire".to_string(),
+                "/api/v2/references/r-..%2Fx/retire".to_string(),
+            ] {
+                let resp = post(&r, &path, "{}", cookie, csrf).await;
+                assert_eq!((resp.status, &resp.body), (answers[0].0, &answers[0].1), "{path}");
+            }
+            for (path, body) in [
+                ("/api/v2/layouts", serde_json::json!({"session_id":fx.session,"layout":"x","confirm":true})),
+                ("/api/v2/layouts", serde_json::json!({"session_id":"s-0000000000000000","layout":"x","confirm":true})),
+                ("/api/v2/references", serde_json::json!({"session_id":fx.session,"interval_key":fx.laps[1]})),
+                ("/api/v2/references", serde_json::json!({"session_id":"bogus","interval_key":"1"})),
+            ] {
+                let resp = post(&r, path, &body.to_string(), cookie, csrf).await;
+                assert_eq!((resp.status, &resp.body), (answers[0].0, &answers[0].1), "{path} {body}");
+            }
+        }
+        // the state did not change
+        let st = get(&r, "/api/v2/comparison", Some(&vc)).await.json();
+        assert_eq!(st["state"]["status"], "inactive", "{st}");
+        assert_eq!(r.hub.epoch(), cur);
+        r.stop().await;
+    })
+    .await;
+}

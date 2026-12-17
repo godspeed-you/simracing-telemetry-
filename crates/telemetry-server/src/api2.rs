@@ -183,7 +183,12 @@ fn viewer_post(app: &App, headers: &HeaderMap) -> Result<(), Response> {
     }
 }
 
-fn operator(app: &App, headers: &HeaderMap) -> Result<(), Response> {
+/// Proof that the operator check passed. Mutating handlers obtain it before
+/// any request validation or state-dependent check (CR-012, ADR-0007
+/// amendment 1), and `mutate` requires it.
+pub struct Authorized(());
+
+fn operator(app: &App, headers: &HeaderMap) -> Result<Authorized, Response> {
     if !app.auth.control_enabled {
         return Err(api_err(
             StatusCode::FORBIDDEN,
@@ -206,7 +211,7 @@ fn operator(app: &App, headers: &HeaderMap) -> Result<(), Response> {
             "too many requests",
         ));
     }
-    Ok(())
+    Ok(Authorized(()))
 }
 
 fn valid_session(s: &str) -> bool {
@@ -620,13 +625,10 @@ pub struct CreateBody {
     partial: Option<(i64, i64)>,
 }
 
-async fn mutate<F>(app: Arc<App>, headers: HeaderMap, reload: bool, f: F) -> Response
+async fn mutate<F>(app: Arc<App>, _auth: Authorized, reload: bool, f: F) -> Response
 where
     F: FnOnce(&mut Library) -> Result<Value, Response> + Send + 'static,
 {
-    if let Err(r) = operator(&app, &headers) {
-        return r;
-    }
     let a = app.clone();
     let r = blocking(move || {
         let Some(_g) = acquire(&a.v2.write_busy) else {
@@ -655,6 +657,10 @@ pub async fn create_reference(
     headers: HeaderMap,
     body: Result<Json<CreateBody>, JsonRejection>,
 ) -> Response {
+    let auth = match operator(&app, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let Ok(Json(b)) = body else {
         return bad("invalid request");
     };
@@ -662,7 +668,7 @@ pub async fn create_reference(
         return bad("invalid session or interval");
     }
     let a2 = app.clone();
-    mutate(app, headers, false, move |lib| {
+    mutate(app, auth, false, move |lib| {
         let Some(_g) = acquire(&a2.v2.build_busy) else {
             return Err(busy());
         };
@@ -701,10 +707,14 @@ pub async fn retire_reference(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
+    let auth = match operator(&app, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     if !valid_ref(&id) {
         return bad("invalid reference id");
     }
-    mutate(app, headers, true, move |lib| {
+    mutate(app, auth, true, move |lib| {
         lib.store
             .set_reference_status(&id, "retired", Some("retired by operator"), ACTOR_OPERATOR)
             .map_err(store_err)?;
@@ -719,13 +729,17 @@ pub async fn relabel_reference(
     Path(id): Path<String>,
     body: Result<Json<LabelBody>, JsonRejection>,
 ) -> Response {
+    let auth = match operator(&app, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let Ok(Json(b)) = body else {
         return bad("invalid request");
     };
     if !valid_ref(&id) {
         return bad("invalid reference id");
     }
-    mutate(app, headers, true, move |lib| {
+    mutate(app, auth, true, move |lib| {
         lib.store
             .set_reference_label(&id, &b.label, ACTOR_OPERATOR)
             .map_err(store_err)?;
@@ -746,6 +760,10 @@ pub async fn set_comparison(
     headers: HeaderMap,
     body: Result<Json<SelectionBody>, JsonRejection>,
 ) -> Response {
+    let auth = match operator(&app, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let Ok(Json(b)) = body else {
         return bad("invalid request");
     };
@@ -763,7 +781,7 @@ pub async fn set_comparison(
             "the replay moved on; reload the state",
         );
     }
-    mutate(app, headers, true, move |lib| {
+    mutate(app, auth, true, move |lib| {
         lib.store
             .set_selection(&b.references, ACTOR_OPERATOR)
             .map_err(store_err)?;
@@ -786,6 +804,10 @@ pub async fn assign_layout(
     headers: HeaderMap,
     body: Result<Json<LayoutBody>, JsonRejection>,
 ) -> Response {
+    let auth = match operator(&app, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let Ok(Json(b)) = body else {
         return bad("invalid request");
     };
@@ -803,7 +825,7 @@ pub async fn assign_layout(
             "layout assignment needs confirm: true",
         );
     }
-    mutate(app, headers, true, move |lib| {
+    mutate(app, auth, true, move |lib| {
         lib.store
             .assign_layout(&b.session_id, b.layout.as_deref(), ACTOR_OPERATOR)
             .map_err(store_err)?;
@@ -823,13 +845,17 @@ pub async fn undo_layout(
     headers: HeaderMap,
     body: Result<Json<UndoLayoutBody>, JsonRejection>,
 ) -> Response {
+    let auth = match operator(&app, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let Ok(Json(b)) = body else {
         return bad("invalid request");
     };
     if !valid_session(&b.session_id) {
         return bad("invalid session");
     }
-    mutate(app, headers, true, move |lib| {
+    mutate(app, auth, true, move |lib| {
         lib.store
             .assign_layout(&b.session_id, None, ACTOR_OPERATOR)
             .map_err(store_err)?;
@@ -852,6 +878,10 @@ pub async fn family(
     headers: HeaderMap,
     body: Result<Json<FamilyBody>, JsonRejection>,
 ) -> Response {
+    let auth = match operator(&app, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let Ok(Json(f)) = body else {
         return bad("invalid request");
     };
@@ -861,7 +891,7 @@ pub async fn family(
     {
         return bad("invalid family override");
     }
-    mutate(app, headers, true, move |lib| {
+    mutate(app, auth, true, move |lib| {
         let id = lib
             .store
             .add_override(&f.op, &f.a, f.b.as_deref(), ACTOR_OPERATOR)
@@ -882,10 +912,14 @@ pub async fn family_undo(
     headers: HeaderMap,
     body: Result<Json<UndoBody>, JsonRejection>,
 ) -> Response {
+    let auth = match operator(&app, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let Ok(Json(u)) = body else {
         return bad("invalid request");
     };
-    mutate(app, headers, true, move |lib| {
+    mutate(app, auth, true, move |lib| {
         let ok = lib
             .store
             .undo_override(u.id, ACTOR_OPERATOR)
