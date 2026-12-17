@@ -3,12 +3,18 @@
 //!
 //! * The listener binds `127.0.0.1:0` regardless of the main bind address,
 //!   so it is never reachable from the network.
-//! * Every request needs `X-Simtel-Admin: <token>` (constant-time compare)
-//!   and must not carry an `Origin` header (no browser can call it); session
-//!   cookies are not accepted instead.
-//! * The file is written with owner-only permissions on Unix (on Windows
-//!   it inherits the store directory's ACL) and removed at shutdown if it
-//!   still holds this server's token.
+//! * Every request needs `Host` equal to the listener's loopback address,
+//!   `X-Simtel-Admin: <token>` (constant-time compare) and no `Origin`
+//!   header (no browser can call it); session cookies are not accepted
+//!   instead.
+//! * The token file is never readable by other unprivileged local users
+//!   (CR-019): on Unix it is created with mode 0600 (and the CLI refuses a
+//!   group- or world-accessible file); on Windows it is created with an
+//!   explicit, protected DACL (owner rights and SYSTEM only, no inherited
+//!   entries), so the ACL of the store directory is never relied on. If
+//!   the file cannot be created like that, the admin listener is not
+//!   started and only the interactive rearm in the server terminal remains.
+//! * The file is removed at shutdown if it still holds this server's token.
 
 use crate::auth::{Auth, PairingCodes, hex, random_bytes, sha256};
 use axum::extract::State;
@@ -26,6 +32,8 @@ pub const ADMIN_HEADER: &str = "x-simtel-admin";
 pub struct Admin {
     pub auth: Arc<Auth>,
     token_hash: [u8; 32],
+    /// The only accepted `Host` value: the listener's own `127.0.0.1:port`.
+    host: String,
 }
 
 impl std::fmt::Debug for Admin {
@@ -44,15 +52,27 @@ pub struct AdminFile {
 }
 
 impl Admin {
-    /// A new admin token. Returns the state and the token to announce.
-    pub fn new(auth: Arc<Auth>) -> Option<(Arc<Admin>, String)> {
+    /// A new admin token for the listener bound at `addr`. Returns the
+    /// state and the token to announce.
+    pub fn new(auth: Arc<Auth>, addr: std::net::SocketAddr) -> Option<(Arc<Admin>, String)> {
         let token = hex(&random_bytes::<32>().ok()?);
         let token_hash = sha256(token.as_bytes());
-        Some((Arc::new(Admin { auth, token_hash }), token))
+        Some((
+            Arc::new(Admin {
+                auth,
+                token_hash,
+                host: addr.to_string(),
+            }),
+            token,
+        ))
     }
 
     fn authorized(&self, headers: &HeaderMap) -> bool {
         if headers.contains_key(header::ORIGIN) || headers.contains_key(header::COOKIE) {
+            return false;
+        }
+        // strict Host: the CLI sends the announced address verbatim
+        if headers.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(self.host.as_str()) {
             return false;
         }
         let Some(t) = headers.get(ADMIN_HEADER).and_then(|v| v.to_str().ok()) else {
@@ -108,26 +128,125 @@ pub fn router(a: Arc<Admin>) -> Router {
         .with_state(a)
 }
 
-/// Write the admin file atomically with owner-only permissions (Unix).
+/// Owner-only security descriptor of the Windows token file: protected
+/// DACL (no inherited entries), full access for the owner (OWNER RIGHTS)
+/// and SYSTEM only.
+pub const WINDOWS_OWNER_ONLY_SDDL: &str = "D:P(A;;FA;;;OW)(A;;FA;;;SY)";
+
+/// Create `path` (must not exist) so that only the owner can read it.
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+    }
+    #[cfg(windows)]
+    {
+        windows_private::create(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Err(std::io::Error::other(
+            "no owner-only file creation on this platform",
+        ))
+    }
+}
+
+#[cfg(windows)]
+mod windows_private {
+    //! CreateFileW with an explicit owner-only security descriptor
+    //! (CR-019). The DACL is part of the creation, so the file never exists
+    //! with the store directory's inherited ACL.
+    #![allow(unsafe_code)]
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
+
+    fn wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn create(path: &Path) -> std::io::Result<std::fs::File> {
+        let sddl = wide(OsStr::new(super::WINDOWS_OWNER_ONLY_SDDL));
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `sddl` is a NUL-terminated UTF-16 string that outlives the
+        // call; `sd` receives a descriptor allocated by the system, which is
+        // freed with LocalFree below (exactly once).
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
+        let p = wide(path.as_os_str());
+        // SAFETY: `p` is a NUL-terminated UTF-16 path; `sa` and the
+        // descriptor it points to are valid for the duration of the call;
+        // CREATE_NEW fails if the file exists (no reuse of a planted file);
+        // share mode 0 keeps other handles out while it is written.
+        let h = unsafe {
+            CreateFileW(
+                p.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                &sa,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        let err = std::io::Error::last_os_error();
+        // SAFETY: `sd` was allocated by ConvertString...W above and is not
+        // used after this point.
+        unsafe { LocalFree(sd as _) };
+        if h == INVALID_HANDLE_VALUE {
+            return Err(err);
+        }
+        // SAFETY: `h` is a valid, owned file handle returned by CreateFileW;
+        // ownership moves to the File, which closes it.
+        Ok(unsafe { std::fs::File::from_raw_handle(h as _) })
+    }
+}
+
+/// Write the admin file atomically with an owner-only file (CR-019): a
+/// temporary file created owner-only, then renamed (the rename keeps the
+/// file's own permissions/DACL).
 pub fn write_file(store: &Path, f: &AdminFile) -> std::io::Result<PathBuf> {
     let path = store.join(ADMIN_FILE);
     let tmp = store.join(format!(".{ADMIN_FILE}.{}.tmp", std::process::id()));
     let body = serde_json::to_vec_pretty(f).map_err(std::io::Error::other)?;
     {
         use std::io::Write;
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
         let _ = std::fs::remove_file(&tmp);
-        let mut file = o.open(&tmp)?;
+        let mut file = create_private(&tmp)?;
         file.write_all(&body)?;
         file.sync_all()?;
     }
-    std::fs::rename(&tmp, &path)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(path)
 }
 
@@ -141,9 +260,21 @@ pub fn remove_file(path: &Path, token: &str) {
     }
 }
 
-/// Read the admin file of a running server (local CLI).
+/// Read the admin file of a running server (local CLI). On Unix a file that
+/// other users could read or write is refused.
 pub fn read_file(store: &Path) -> std::io::Result<AdminFile> {
-    let b = std::fs::read(store.join(ADMIN_FILE))?;
+    let path = store.join(ADMIN_FILE);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(&path)?;
+        if !m.file_type().is_file() || m.mode() & 0o077 != 0 {
+            return Err(std::io::Error::other(
+                "the admin file is not an owner-only regular file; refusing to use it",
+            ));
+        }
+    }
+    let b = std::fs::read(&path)?;
     let f: AdminFile = serde_json::from_slice(&b).map_err(std::io::Error::other)?;
     if f.format != ADMIN_FORMAT {
         return Err(std::io::Error::other("unknown admin file format"));

@@ -78,14 +78,17 @@ after pairing still carries the 256-bit session token.
 * Interactive: typing `pair` (or `p`) and Enter in the `simtel serve`
   terminal prints a new pair of PINs.
 * Local command: `simtel pairing rearm --store DIR` (and `pairing status`).
-  At startup the server writes `DIR/serve-admin.json` (address and a
-  256-bit admin token; owner-only permissions on Unix, the store
-  directory's ACL on Windows; removed at shutdown). The command sends the
-  token to `POST /api/v1/local/pairing` with the header `X-Simtel-Admin`.
-  The route rejects any request carrying an `Origin` header (no browser can
-  call it), compares the token in constant time and never accepts a
-  session cookie instead. There is no unauthenticated rearm route. The
-  same mechanism serves a future background process or Windows Service.
+  The server binds a separate admin listener to `127.0.0.1:0` (never the
+  main bind address) and writes `DIR/serve-admin.json` (that address and
+  a 256-bit admin token; removed at shutdown). The command reads the file
+  and sends the token to `/local/pairing/rearm` on that listener with the
+  header `X-Simtel-Admin`. The listener accepts a request only if `Host`
+  equals its own `127.0.0.1:port` (amendment 1), the token matches
+  (constant-time comparison of SHA-256 hashes) and neither an `Origin` nor
+  a `Cookie` header is present (no browser can call it; a session cookie
+  never substitutes for the token). There is no unauthenticated rearm route
+  and no rearm route on the main listener. The same mechanism serves a
+  future background process or Windows Service.
 * Rearming creates new PINs, resets the window and both failure counters
   and invalidates the previous PINs.
 
@@ -122,3 +125,40 @@ keeps the text input.
 Pairing a second tablet needs a local rearm. A hostile device can deny new
 pairings (not existing sessions) until the owner rearms. Deployments
 outside a private network must use high-entropy codes and should use TLS.
+
+## Amendment 1 (2026-12-17, CR-019): token file protection and Host check
+
+Review finding: on Windows the token file inherited the ACL of the store
+directory, so owner-only access was not guaranteed for an arbitrary
+store location; the admin listener had no Host check.
+
+* **Windows:** the token file is created by `CreateFileW` with an explicit
+  security descriptor `D:P(A;;FA;;;OW)(A;;FA;;;SY)`: a *protected* DACL (no
+  entries inherited from the store directory) granting full access to the
+  file's owner (OWNER RIGHTS) and SYSTEM only. The descriptor is part of
+  the creation, so the file never exists with the directory's ACL; the
+  temporary file is renamed into place, which keeps its own DACL. Windows
+  CI reads the descriptor back in a directory whose inherited ACL grants
+  Everyone read access (`windows_admin_file_has_owner_only_protected_dacl`;
+  negative control: a normally created file there inherits Everyone).
+  Administrators can still take ownership of any file; they are outside
+  this threat model. If the elevated user's default owner is the
+  Administrators group, the owner entry applies to that group, which
+  again contains only privileged users.
+* **Unix:** the file is created with mode 0600 (`O_EXCL`, no symlink
+  following); the CLI refuses an admin file that is not a regular file or
+  is group- or world-accessible.
+* **Fallback:** if the owner-only file cannot be created, the admin
+  listener is not started (startup warning) and pairing can be started
+  again only from the server terminal.
+* **Host check:** `Host` must equal the listener's `127.0.0.1:port`, which
+  the CLI sends verbatim; `localhost:port` and foreign names are refused.
+  This adds to, and does not replace, the token boundary.
+* **Trusted local filesystem assumptions:** the local administrator and
+  SYSTEM are trusted; other local users are not and cannot read the token.
+  Another local user who can *write* to the store directory can still
+  delete or replace the announced file (the CLI then fails, or talks to a
+  listener that does not have the real token and learns nothing from it);
+  such a store location should not be shared. The store, private
+  recordings and the token file are protected by the operating system's
+  account separation, not by the application.

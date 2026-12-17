@@ -174,6 +174,7 @@ async fn admin_listener_requires_the_local_token() {
         }
         let a: std::net::SocketAddr = f.addr.parse().unwrap();
         let host = a.to_string();
+        let localhost = format!("localhost:{}", a.port());
         let path = "/local/pairing/rearm";
         let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
             ("no token", vec![("Host", &host)]),
@@ -196,6 +197,15 @@ async fn admin_listener_requires_the_local_token() {
                     ("X-Simtel-Admin", &f.token),
                     ("Cookie", "x=y"),
                 ],
+            ),
+            // CR-019: strict Host (the CLI sends the announced address)
+            (
+                "foreign host",
+                vec![("Host", "evil.example"), ("X-Simtel-Admin", &f.token)],
+            ),
+            (
+                "localhost alias",
+                vec![("Host", &localhost), ("X-Simtel-Admin", &f.token)],
             ),
         ];
         for (what, h) in cases {
@@ -297,4 +307,99 @@ fn bind_policy_for_pins() {
     l.pairing_window = Duration::from_secs(31 * 60);
     assert!(validate(&l).is_err());
     let _ = Server::has_dashboard();
+}
+
+/// CR-019 (Unix): the CLI refuses an admin file that other users could read
+/// or that is not a regular file.
+#[cfg(unix)]
+#[test]
+fn unix_admin_file_must_be_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("adminperm");
+    std::fs::create_dir_all(&d.0).unwrap();
+    let f = admin::AdminFile {
+        format: admin::ADMIN_FORMAT.into(),
+        addr: "127.0.0.1:9".into(),
+        token: "00".repeat(32),
+        pid: 1,
+    };
+    let path = admin::write_file(&d.0, &f).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(admin::read_file(&d.0).is_ok());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        admin::read_file(&d.0).is_err(),
+        "world-readable file refused"
+    );
+    std::fs::remove_file(&path).unwrap();
+    let other = d.0.join("elsewhere.json");
+    std::fs::write(&other, serde_json::to_vec(&f).unwrap()).unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    assert!(admin::read_file(&d.0).is_err(), "symlink refused");
+}
+
+/// CR-019 (Windows): the token file gets a protected owner-only DACL even
+/// in a directory whose inherited ACL grants Everyone read access. The
+/// check reads the file's security descriptor back (not just a successful
+/// write); a normally created file in the same directory is the negative
+/// control.
+#[cfg(windows)]
+#[test]
+fn windows_admin_file_has_owner_only_protected_dacl() {
+    let d = TempDir::new("admindacl");
+    std::fs::create_dir_all(&d.0).unwrap();
+    let ps = |cmd: &str| -> String {
+        let o = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", cmd])
+            .output()
+            .expect("powershell");
+        assert!(
+            o.status.success(),
+            "{cmd}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let dir = d.0.display().to_string();
+    // a shared directory: Everyone (S-1-1-0) may read, inherited by files
+    let o = std::process::Command::new("icacls")
+        .args([&dir, "/grant", "*S-1-1-0:(OI)(CI)R"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let control = d.0.join("control.txt");
+    std::fs::write(&control, b"x").unwrap();
+    let control_sddl = ps(&format!(
+        "(Get-Acl -LiteralPath '{}').Sddl",
+        control.display()
+    ));
+    assert!(
+        control_sddl.contains(";;;WD)"),
+        "negative control inherits Everyone: {control_sddl}"
+    );
+    let f = admin::AdminFile {
+        format: admin::ADMIN_FORMAT.into(),
+        addr: "127.0.0.1:9".into(),
+        token: "00".repeat(32),
+        pid: 1,
+    };
+    let path = admin::write_file(&d.0, &f).unwrap();
+    let sddl = ps(&format!("(Get-Acl -LiteralPath '{}').Sddl", path.display()));
+    println!("admin file SDDL: {sddl}");
+    let dacl = &sddl[sddl.find("D:").expect("DACL")..];
+    assert!(
+        dacl.starts_with("D:P"),
+        "protected DACL (no inheritance): {sddl}"
+    );
+    for forbidden in [";;;WD)", ";;;BU)", ";;;AU)", ";;;IU)", ";;;AN)"] {
+        assert!(!dacl.contains(forbidden), "{forbidden} in {sddl}");
+    }
+    assert!(!dacl.contains("ID;"), "no inherited entries: {sddl}");
+    assert!(dacl.contains(";;;SY)"), "{sddl}");
+    // the owner (the test user) can read it back
+    assert_eq!(admin::read_file(&d.0).unwrap().token, f.token);
 }

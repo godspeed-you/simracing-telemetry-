@@ -31,6 +31,10 @@ getrandom = "0.4.4"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 socket2 = "0.6.5"
 
+[target.'cfg(windows)'.dependencies]
+# owner-only admin token file (src/admin.rs, CR-019)
+windows-sys.workspace = true
+
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 # mallopt / malloc_trim (src/memory.rs).
 libc.workspace = true

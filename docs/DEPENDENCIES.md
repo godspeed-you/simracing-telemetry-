@@ -18,7 +18,7 @@ enforced by `deny.toml` (cargo-deny) locally and in CI. Versions are pinned by
 | sevenz-rust2 (no default features) | 0.27.0 | Apache-2.0 | inventory | in-process 7z reading (pure Rust, lzma-rust2) |
 | clap (derive) | 4.6.10 | MIT OR Apache-2.0 | cli | argument parsing |
 | libc (Unix only; server: Linux glibc only) | 0.2.191 | MIT OR Apache-2.0 | storage, server | `statvfs` free-space check; `mallopt`/`malloc_trim` for `simtel serve` |
-| windows-sys (Windows only) | 0.61.2 | MIT OR Apache-2.0 | acevo | read-only named file mappings |
+| windows-sys (Windows only) | 0.61.2 | MIT OR Apache-2.0 | acevo, server | read-only named file mappings; owner-only admin token file |
 | tokio | 1.54.1 | MIT | server, cli | async runtime (bounded worker threads) |
 | axum (no default features: http1, json, query, ws, tokio) | 0.8.9 | MIT | server | HTTP routing, WebSocket upgrade |
 | hyper / hyper-util | 1.13.1 / 0.1.22 | MIT | server | HTTP/1.1 server, connection limits |
@@ -141,6 +141,9 @@ exists only for FFI:
 * `telemetry-storage::free_space`: `libc::statvfs` (Unix).
 * `telemetry-server::memory`: `libc::mallopt` (two parameters) and
   `libc::malloc_trim` (Linux glibc; `docs/OPERATIONS.md` §4).
+* `telemetry-server::admin::windows_private`:
+  `ConvertStringSecurityDescriptorToSecurityDescriptorW`, `CreateFileW`,
+  `LocalFree` (Windows; owner-only admin token file, ADR-0009 amendment 1).
 * `telemetry-acevo::windows`: `OpenFileMappingW`, `MapViewOfFile`,
   `VirtualQuery`, `UnmapViewOfFile`, `CloseHandle`, and volatile reads of the
   mapped view.

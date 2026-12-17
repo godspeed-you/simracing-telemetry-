@@ -165,11 +165,11 @@ impl Server {
         let mut admin = None;
         if mode == auth::PairingMode::Pin && cfg.local_admin && (cfg.lan || cfg.browser_control) {
             let started = async {
-                let (a, token) = admin::Admin::new(auth.clone())?;
                 let l = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
                     .await
                     .ok()?;
                 let addr = l.local_addr().ok()?;
+                let (a, token) = admin::Admin::new(auth.clone(), addr)?;
                 let f = admin::AdminFile {
                     format: admin::ADMIN_FORMAT.into(),
                     addr: addr.to_string(),
@@ -187,8 +187,8 @@ impl Server {
             match started.await {
                 Some(e) => admin = Some(e),
                 None => warnings.push(
-                    "local pairing rearm unavailable (cannot write the admin file in the store); \
-                     use the server terminal to start pairing again"
+                    "local pairing rearm unavailable (cannot create the owner-only admin file in the \
+                     store); use the server terminal to start pairing again"
                         .into(),
                 ),
             }
