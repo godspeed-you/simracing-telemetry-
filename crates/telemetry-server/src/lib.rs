@@ -19,6 +19,7 @@ pub mod hub;
 pub mod memory;
 mod net;
 pub mod protocol;
+pub mod track;
 mod ws;
 
 pub use config::{AddrClass, ConfigError, HostPolicy, ServeConfig, TlsFiles};
@@ -127,6 +128,7 @@ impl Server {
                 max_channels: cfg.max_channels,
                 max_session_samples: cfg.max_session_samples,
                 write_timeout: cfg.write_timeout,
+                synthetic_field: cfg.synthetic_field,
             },
         );
         hub.set_initial_speed(cfg.initial_speed);

@@ -433,6 +433,52 @@ pub async fn reference_trace(
     }
 }
 
+/// `GET /api/v2/track/geometry/{id}`: the canonical geometry (points
+/// included) of the loaded session's map, or any stored geometry by content
+/// id. Immutable by id (ADR-0010).
+pub async fn track_geometry(
+    State(app): AppState,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = viewer(&app, &headers) {
+        return r;
+    }
+    if id.len() != 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return bad("invalid geometry id");
+    }
+    let json = match app.hub.track_geometry(&id) {
+        Some(g) => g.json.clone(),
+        None => {
+            let root = app.catalog.root().to_path_buf();
+            let r = blocking(move || {
+                crate::track::read_geometry(&root, &id)
+                    .map(|g| g.json.clone())
+                    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "no such geometry"))
+            })
+            .await;
+            match r {
+                Ok(j) => j,
+                Err(r) => return r,
+            }
+        }
+    };
+    let mut resp = (StatusCode::OK, json.to_vec()).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    resp
+}
+
 pub async fn get_comparison(State(app): AppState, headers: HeaderMap) -> Response {
     if let Err(r) = viewer(&app, &headers) {
         return r;

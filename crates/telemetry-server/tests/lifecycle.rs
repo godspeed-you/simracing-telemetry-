@@ -300,7 +300,19 @@ async fn seek_during_preparation_and_overlapping_seeks() {
         for k in 1..=5i64 {
             seek(&r, &op, &fx.a, k * 40_000_000_000).await;
         }
-        let latest_epoch = r.hub.epoch();
+        // the engine applies a seek's epoch asynchronously after the command
+        // returns: wait until the hub's epoch is stable, then the held
+        // comparison must be `preparing` for exactly that epoch
+        let mut latest_epoch = r.hub.epoch();
+        assert!(
+            eventually(Duration::from_secs(5), || {
+                let e = r.hub.epoch();
+                let ok = e == latest_epoch && cmp_state(&r)["epoch"] == e;
+                latest_epoch = e;
+                ok
+            })
+            .await
+        );
         assert_eq!(cmp_state(&r)["status"], "preparing");
         assert_eq!(cmp_state(&r)["epoch"], latest_epoch);
         r.hub.cmpw.hold(false);

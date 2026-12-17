@@ -171,7 +171,14 @@ enum Cmd {
         out: PathBuf,
         #[arg(long, value_enum, default_value_t = Profile::Small)]
         profile: Profile,
+        /// laps/laps-alt: also write the SYNTHETIC track geometry (import it
+        /// with `simtel track import`)
+        #[arg(long)]
+        geometry_out: Option<PathBuf>,
     },
+    /// Track geometry for the map (local files only; ADR-0010)
+    #[command(subcommand)]
+    Track(TrackCmd),
     /// Migrate a v0.0.2 store (catalog 1) to catalog 2 (explicit, transactional)
     Migrate {
         #[command(flatten)]
@@ -420,12 +427,35 @@ struct ServeArgs {
     /// How long a set of PINs is valid, in minutes (1..=30)
     #[arg(long, default_value_t = 5)]
     pairing_window: u64,
+    /// Development/benchmark: total vehicles of a SYNTHETIC field on
+    /// synthetic sessions with synthetic geometry (0 = off, max 60)
+    #[arg(long, default_value_t = 0)]
+    synthetic_field: usize,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
 enum PairingArg {
     Pin,
     Code,
+}
+
+#[derive(Subcommand, Debug)]
+enum TrackCmd {
+    /// Validate and store a geometry file (simtel-geometry-1) in the store
+    Import {
+        file: PathBuf,
+        #[command(flatten)]
+        store: StoreArg,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List stored geometries
+    List {
+        #[command(flatten)]
+        store: StoreArg,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1475,6 +1505,7 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
         PairingArg::Code => telemetry_server::auth::PairingMode::Code,
     });
     cfg.pairing_window = std::time::Duration::from_secs(a.pairing_window.saturating_mul(60));
+    cfg.synthetic_field = a.synthetic_field;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(usize::from(a.threads))
         .max_blocking_threads(8)
@@ -1579,6 +1610,67 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
             report.replay_stopped, report.clients_left
         );
         Ok(false)
+    }
+}
+
+/// `simtel track import|list` (ADR-0010).
+fn cmd_track(t: TrackCmd) -> CliResult<bool> {
+    use telemetry_server::track;
+    match t {
+        TrackCmd::Import { file, store, json } => {
+            let root = store.store.unwrap_or_else(default_store);
+            if !root.join("catalog.sqlite").exists() {
+                return Err(
+                    "no store at this path (import a recording first, or check --store)".into(),
+                );
+            }
+            let b = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let id = track::import_geometry(&root, &b)?;
+            let g =
+                track::read_geometry(&root, &id).ok_or("stored geometry could not be read back")?;
+            if json {
+                outln!("{}", json!({"id": id, "geometry": g.descriptor()}));
+            } else {
+                let gg = &g.geometry;
+                outln!(
+                    "stored geometry {id}\n  layout {} / {} ({}), {} sections, {} points, provenance {:?}",
+                    gg.identity.track,
+                    gg.identity.layout,
+                    gg.identity.display_name,
+                    gg.sections.len(),
+                    gg.point_count(),
+                    gg.provenance.kind
+                );
+            }
+            Ok(true)
+        }
+        TrackCmd::List { store, json } => {
+            let root = store.store.unwrap_or_else(default_store);
+            let all = track::load_geometries(&root);
+            if json {
+                outln!(
+                    "{}",
+                    json!(all.iter().map(|g| g.descriptor()).collect::<Vec<_>>())
+                );
+            } else if all.is_empty() {
+                outln!("no stored geometries");
+            } else {
+                for g in &all {
+                    let gg = &g.geometry;
+                    outln!(
+                        "{}  {}/{} v{}  {}  {:?}  {} points",
+                        &g.id[..16],
+                        gg.identity.track,
+                        gg.identity.layout,
+                        gg.version,
+                        gg.coordinate_system.id,
+                        gg.provenance.kind,
+                        gg.point_count()
+                    );
+                }
+            }
+            Ok(true)
+        }
     }
 }
 
@@ -1757,7 +1849,20 @@ fn run() -> CliResult<bool> {
         Cmd::Serve(a) => return cmd_serve(a),
         Cmd::Pairing(p) => return cmd_pairing(p),
         Cmd::Doctor { store, deep, json } => return cmd_doctor(&store, deep, json),
-        Cmd::SynthLd { out, profile } => {
+        Cmd::SynthLd {
+            out,
+            profile,
+            geometry_out,
+        } => {
+            let geometry = match profile {
+                Profile::Laps | Profile::LapsAlt => {
+                    Some(telemetry_reference::synthld::default_session().geometry)
+                }
+                _ => None,
+            };
+            if geometry_out.is_some() && geometry.is_none() {
+                return Err("--geometry-out needs --profile laps or laps-alt".into());
+            }
             let (ld, ldx) = match profile {
                 Profile::Small => {
                     telemetry_motec::synth::generate(telemetry_motec::synth::SynthProfile::SMALL)
@@ -1785,7 +1890,18 @@ fn run() -> CliResult<bool> {
                     telemetry_core::hash::sha256_hex(b)
                 );
             }
+            if let (Some(p), Some(g)) = (geometry_out, geometry) {
+                let b = g.canonical_json();
+                std::fs::write(&p, &b).map_err(|e| format!("{}: {e}", p.display()))?;
+                outln!(
+                    "wrote {} ({} bytes, geometry {}) — SYNTHETIC track geometry",
+                    p.display(),
+                    b.len(),
+                    g.content_id()
+                );
+            }
         }
+        Cmd::Track(t) => return cmd_track(t),
         Cmd::RawRecord {
             config,
             out,

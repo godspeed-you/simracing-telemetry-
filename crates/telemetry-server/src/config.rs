@@ -59,6 +59,9 @@ pub struct ServeConfig {
     /// PIN mode: a loopback admin listener for local rearming, announced in
     /// `<store>/serve-admin.json` (owner-only file).
     pub local_admin: bool,
+    /// Total vehicles of the synthetic test field on synthetic sessions with
+    /// synthetic geometry (development and benchmarks; 0 = off, max 60).
+    pub synthetic_field: usize,
 }
 
 /// The pairing mode in effect for `cfg` (ADR-0009 §1).
@@ -102,6 +105,7 @@ impl ServeConfig {
             pairing: None,
             pairing_window: crate::auth::PIN_WINDOW_DEFAULT,
             local_admin: true,
+            synthetic_field: 0,
         }
     }
 }
@@ -378,6 +382,9 @@ pub fn validate(cfg: &ServeConfig) -> Result<(), ConfigError> {
     }
     if cfg.pairing == Some(crate::auth::PairingMode::Pin) && !pin_allowed(cfg) {
         return Err(ConfigError::PinNeedsPrivateBind);
+    }
+    if cfg.synthetic_field > telemetry_track::position::MAX_VEHICLES {
+        return Err(ConfigError::Limit("--synthetic-field (0..=60)"));
     }
     if !(Duration::from_secs(60)..=Duration::from_secs(30 * 60)).contains(&cfg.pairing_window) {
         return Err(ConfigError::Limit("--pairing-window (1..=30 minutes)"));

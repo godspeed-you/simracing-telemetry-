@@ -89,6 +89,8 @@ impl ChanAcc {
 pub struct ClientSlot {
     frames: Mutex<VecDeque<Arc<HubFrame>>>,
     cmp_frames: Mutex<VecDeque<Arc<CmpFrame>>>,
+    /// Newest position frame (encoded); replaced, never queued (ADR-0010).
+    pos: Mutex<Option<Arc<Vec<u8>>>>,
     pub notify: Notify,
     pub replaced: AtomicU64,
     pub sent_frames: AtomicU64,
@@ -102,6 +104,7 @@ impl ClientSlot {
         ClientSlot {
             frames: Mutex::new(VecDeque::with_capacity(FRAME_SLOT)),
             cmp_frames: Mutex::new(VecDeque::with_capacity(FRAME_SLOT)),
+            pos: Mutex::new(None),
             notify: Notify::new(),
             replaced: AtomicU64::new(0),
             sent_frames: AtomicU64::new(0),
@@ -135,6 +138,7 @@ impl ClientSlot {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.clear_cmp();
+        self.clear_pos();
     }
 
     fn clear_cmp(&self) {
@@ -165,6 +169,28 @@ impl ClientSlot {
         self.notify.notify_one();
     }
 
+    pub fn pop_pos(&self) -> Option<Arc<Vec<u8>>> {
+        self.pos.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// One position frame per client: a newer one replaces an unsent one.
+    fn push_pos(&self, f: Arc<Vec<u8>>) {
+        if self
+            .pos
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(f)
+            .is_some()
+        {
+            self.replaced.fetch_add(1, Ordering::Relaxed);
+        }
+        self.notify.notify_one();
+    }
+
+    fn clear_pos(&self) {
+        self.pos.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
     pub fn kill(&self, code: u16) {
         let _ = self
             .close
@@ -180,6 +206,9 @@ struct ClientEntry {
     protocol: u8,
     /// v2 clients that opted in to the comparison stream.
     comparison: bool,
+    /// v2 clients that opted in to positions: rate index into
+    /// `track::POS_RATES_HZ`.
+    positions: Option<usize>,
     session: Option<TokenHash>,
     requested: Option<Vec<String>>,
     subscribed: Arc<Vec<bool>>,
@@ -245,6 +274,13 @@ struct Inner {
     /// Shared comparison (ADR-0007); rebuilt on every epoch change.
     /// Incremented whenever a session is loaded or unloaded: a
     /// preparation is valid only for the load it was made for.
+    /// Track map inputs of the loaded session (ADR-0010).
+    track: Arc<crate::track::TrackPrepared>,
+    track_cont: [telemetry_track::source::Continuity; 2],
+    track_seq: [u64; 2],
+    /// The next frame of each rate starts a new stream (epoch, session or
+    /// geometry change).
+    track_reset: [bool; 2],
     load_seq: u64,
     cmp: CmpState,
 }
@@ -253,6 +289,8 @@ struct Inner {
 #[derive(Debug, Default)]
 pub struct HubStats {
     pub samples_in: AtomicU64,
+    /// Position frames produced (all rates).
+    pub position_frames: AtomicU64,
     pub frames: [AtomicU64; 2],
     pub decimated_blocks: AtomicU64,
     pub slow_disconnects: AtomicU64,
@@ -276,6 +314,8 @@ pub struct HubLimits {
     pub max_session_samples: u64,
     /// Longest a single WebSocket write may block (see `ws::send`).
     pub write_timeout: std::time::Duration,
+    /// Total synthetic vehicles on synthetic sessions (`--synthetic-field`).
+    pub synthetic_field: usize,
 }
 
 pub struct Hub {
@@ -301,6 +341,18 @@ impl std::fmt::Debug for Hub {
 }
 
 pub const RATE_HZ: [u16; 2] = [60, 30];
+
+/// Position stream opt-in of a `subscribe` message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PosOptin {
+    pub on: bool,
+    pub hz: u16,
+}
+
+/// Index into `track::POS_RATES_HZ`.
+pub fn pos_rate_index(hz: u16) -> Option<usize> {
+    crate::track::POS_RATES_HZ.iter().position(|&r| r == hz)
+}
 
 pub fn rate_index(hz: u16) -> Option<usize> {
     RATE_HZ.iter().position(|&r| r == hz)
@@ -472,6 +524,10 @@ impl Hub {
                 rate_window: Vec::new(),
                 observed_hz: Vec::new(),
                 cmp: CmpState::default(),
+                track: Arc::new(crate::track::TrackPrepared::inactive()),
+                track_cont: Default::default(),
+                track_seq: [0, 0],
+                track_reset: [true, true],
                 load_seq: 0,
             }),
             control: tokio::sync::Mutex::new(()),
@@ -779,14 +835,20 @@ impl Hub {
             if let Some(t) = self.snapshot_text(i, &c) {
                 self.send(&mut c, t);
             }
+            if let Some(r) = c.positions {
+                let t = i.track.state_text(i.epoch, crate::track::POS_RATES_HZ[r]);
+                self.send(&mut c, t);
+            }
             i.clients.insert(id, c);
         }
+        i.track_reset = [true, true];
         self.cmp_resync(i);
     }
 
     /// Discontinuity: new epoch, no old samples may leak.
     fn bump_epoch(&self, i: &mut Inner) {
         i.epoch = i.epoch.wrapping_add(1);
+        i.track_reset = [true, true];
         for acc in i.acc.iter_mut() {
             for a in acc.iter_mut() {
                 *a = ChanAcc::default();
@@ -814,8 +876,13 @@ impl Hub {
         welcome: Text,
         protocol: u8,
         comparison: bool,
+        positions: Option<u16>,
     ) -> Result<ClientHandle, &'static str> {
         let rate_idx = rate_index(rate_hz).ok_or("bad_rate")?;
+        let pos_idx = match positions {
+            Some(hz) if protocol >= 2 => Some(pos_rate_index(hz).ok_or("bad_positions_rate")?),
+            _ => None,
+        };
         let mut i = self.lock();
         let live = i.clients.values().filter(|c| !c.dead).count();
         if live >= self.limits.max_clients {
@@ -832,6 +899,7 @@ impl Hub {
             role,
             protocol,
             comparison: comparison && protocol >= 2,
+            positions: pos_idx,
             session,
             requested,
             subscribed,
@@ -856,7 +924,15 @@ impl Hub {
                     self.send(&mut c, t);
                 }
             }
+            if let Some(r) = c.positions {
+                let t = i.track.state_text(i.epoch, crate::track::POS_RATES_HZ[r]);
+                self.send(&mut c, t);
+            }
             i.clients.insert(id, c);
+            // the new client's first position frame starts its stream
+            if let Some(r) = pos_idx {
+                i.track_reset[r] = true;
+            }
         }
         Ok(ClientHandle {
             id,
@@ -873,7 +949,15 @@ impl Hub {
         requested: Option<Vec<String>>,
         rate_hz: Option<u16>,
         comparison: Option<bool>,
+        positions: Option<PosOptin>,
     ) -> Result<(), &'static str> {
+        let pos_idx = match positions {
+            Some(PosOptin { on: true, hz }) => {
+                Some(Some(pos_rate_index(hz).ok_or("bad_positions_rate")?))
+            }
+            Some(PosOptin { on: false, .. }) => Some(None),
+            None => None,
+        };
         let rate_idx = match rate_hz {
             Some(r) => Some(rate_index(r).ok_or("bad_rate")?),
             None => None,
@@ -905,6 +989,20 @@ impl Hub {
                 c.slot.clear_cmp();
             }
             c.comparison = on;
+        }
+        if let Some(p) = pos_idx {
+            let p = p.filter(|_| c.protocol >= 2);
+            if let Some(r) = p
+                && c.positions != Some(r)
+            {
+                let t = i.track.state_text(i.epoch, crate::track::POS_RATES_HZ[r]);
+                self.send(&mut c, t);
+                i.track_reset[r] = true;
+            }
+            if p.is_none() {
+                c.slot.clear_pos();
+            }
+            c.positions = p;
         }
         i.clients.insert(id, c);
         Ok(())
@@ -1017,9 +1115,96 @@ impl Hub {
             }
             i.last_frame = Some(Instant::now());
         }
+        self.tick_positions(&mut i, n);
         if n.is_multiple_of(60) {
             self.heartbeat(&mut i, now_us);
         }
+    }
+
+    /// Position frames (ADR-0010): 20 Hz on every 3rd and 10 Hz on every
+    /// 6th 60 Hz tick, computed once per rate from the replay position and
+    /// pushed into each opted-in client's one-frame slot.
+    fn tick_positions(&self, i: &mut Inner, n: u64) {
+        if !i.track.available()
+            || matches!(
+                i.lifecycle,
+                Lifecycle::Idle | Lifecycle::Loading | Lifecycle::Error
+            )
+        {
+            return;
+        }
+        for (r, every) in [(0usize, 3u64), (1, 6)] {
+            if !n.is_multiple_of(every)
+                || !i
+                    .clients
+                    .values()
+                    .any(|c| !c.dead && c.positions == Some(r))
+            {
+                continue;
+            }
+            let reset = std::mem::replace(&mut i.track_reset[r], false);
+            i.track_seq[r] += 1;
+            let (epoch, pos, seq) = (i.epoch, i.position_ns, i.track_seq[r]);
+            let track = i.track.clone();
+            let Some(f) = track.frame(epoch, pos, seq, &mut i.track_cont[r], reset) else {
+                continue;
+            };
+            let mut b = Vec::with_capacity(telemetry_track::position::MAX_POS_FRAME);
+            telemetry_track::position::encode(&f, &mut b);
+            let b = Arc::new(b);
+            self.stats.position_frames.fetch_add(1, Ordering::Relaxed);
+            for c in i.clients.values() {
+                if !c.dead && c.positions == Some(r) {
+                    c.slot.push_pos(b.clone());
+                }
+            }
+        }
+    }
+
+    /// Prepare the track map for the loaded session (blocking worker) and
+    /// tell opted-in clients. Dropped if another session was loaded
+    /// meanwhile.
+    pub async fn reload_track(self: &Arc<Self>) {
+        let (load_seq, session) = {
+            let i = self.lock();
+            (i.load_seq, i.session.as_ref().map(|s| s.session.clone()))
+        };
+        let root = self.catalog.root().to_path_buf();
+        let field = self.limits.synthetic_field;
+        let Ok(p) = tokio::task::spawn_blocking(move || {
+            crate::track::prepare(&root, session.as_ref(), field)
+        })
+        .await
+        else {
+            return;
+        };
+        let mut i = self.lock();
+        if i.load_seq != load_seq {
+            return;
+        }
+        i.track = Arc::new(p);
+        i.track_reset = [true, true];
+        i.track_cont = Default::default();
+        for c in i.clients.values() {
+            c.slot.clear_pos();
+        }
+        let ids: Vec<u64> = i.clients.keys().copied().collect();
+        for id in ids {
+            let Some(mut c) = i.clients.remove(&id) else {
+                continue;
+            };
+            if let Some(r) = c.positions {
+                let t = i.track.state_text(i.epoch, crate::track::POS_RATES_HZ[r]);
+                self.send(&mut c, t);
+            }
+            i.clients.insert(id, c);
+        }
+    }
+
+    /// The current geometry, if `id` is it (served to browsers).
+    pub fn track_geometry(&self, id: &str) -> Option<Arc<crate::track::GeometryEntry>> {
+        let i = self.lock();
+        i.track.geometry.as_ref().filter(|g| g.id == id).cloned()
     }
 
     fn heartbeat(&self, i: &mut Inner, now_us: u64) {
@@ -1453,6 +1638,7 @@ impl Hub {
         };
         let r = self.select(id).await;
         if r.is_ok() {
+            self.reload_track().await;
             self.reload_comparison().await;
         }
         match r {
@@ -1481,6 +1667,7 @@ impl Hub {
             i.generation += 1;
             i.load_seq += 1;
             i.session = None;
+            i.track = Arc::new(crate::track::TrackPrepared::inactive());
             i.lifecycle = Lifecycle::Loading;
             i.error = None;
             i.position_ns = 0;
@@ -1649,6 +1836,7 @@ impl Hub {
         self.select(sid)
             .await
             .map_err(|r| format!("cannot select {id}: {}", r.code()))?;
+        self.reload_track().await;
         self.reload_comparison().await;
         if autoplay {
             self.start_replay(0)
@@ -1747,6 +1935,14 @@ impl Hub {
                 "epoch": i.cmp.epoch,
                 "stats": i.cmp.stats,
                 "worker": self.cmpw.stats(),
+            },
+            "track": {
+                "status": i.track.status,
+                "geometry": i.track.geometry.as_ref().map(|g| g.id.clone()),
+                "source": i.track.source.as_ref().map(|s| s.map.name),
+                "opponents": i.track.opponents,
+                "position_frames": st.position_frames.load(Ordering::Relaxed),
+                "position_clients": i.clients.values().filter(|c| !c.dead && c.positions.is_some()).count(),
             },
             "allocator": crate::memory::config(),
             "process": process,

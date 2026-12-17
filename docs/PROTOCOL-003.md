@@ -142,3 +142,71 @@ time, one reference build at a time, one store write at a time (each
 rate_limited`), 4 references per comparison. Every mutation re-validates
 all references (changed identity inputs orphan them) and reloads the
 shared comparison.
+
+## 6. Pairing (ADR-0009)
+
+`POST /api/v1/auth/pair {"code": "..."}` accepts a four-digit PIN in PIN
+mode (the default for loopback and private LAN binds) or a 128-bit code in
+code mode. The PIN selects the role. Errors: `401 bad_code` (wrong PIN or
+code), `429 rate_limited` (this client's limit), `403 pairing_expired`,
+`403 pairing_locked`, `403 pairing_closed` (every PIN used). `GET
+/api/v1/auth/session` adds `pairing: {mode: "pin"|"code", state:
+"open"|"expired"|"locked"|"closed"|"not_required", expires_in_s}` and
+never contains PINs. Capabilities add `pairing_mode`. The local rearm
+routes live only on the loopback admin listener (`/local/pairing`,
+`/local/pairing/rearm`, header `X-Simtel-Admin`), never on the main
+listener.
+
+## 7. Positions extension `track-1` (ADR-0010)
+
+Opt-in, protocol 2 only: `hello` or `subscribe` with `positions: true` and
+optional `positions_hz` (10 or 20; default 20). On a v1 session either
+field closes with 4400 `bad_message`. `welcome` (v2) adds `positions`
+(the rate or `false`) and `limits.max_vehicles` (60). Clients that do not
+opt in receive nothing of this section.
+
+Reliable `track_state`, sent on opt-in, on registration, on every epoch
+change and whenever the session or its map inputs change, always before
+any position frame of its epoch:
+
+| Field | Meaning |
+|---|---|
+| `epoch`, `session_id` | as in `state` |
+| `status` | `available`, `unavailable` (with `reason`), `inactive` (no session) |
+| `geometry` | `null` or `{id, version, identity, coordinate_system, provenance, completeness, bounds, sections[{id, kind, closed, points}], markers, bytes}` (point counts, not points) |
+| `source` | `null` or `{kind, coordinate_system, quality, heading, opponents, own_vehicle}` |
+| `rate_hz`, `stale_after_ms` | position rate of this client; staleness threshold (1000) |
+
+Geometry points: `GET /api/v2/track/geometry/{id}` (64 lowercase hex
+content id; viewer access; `simtel-geometry-1` canonical JSON; immutable,
+`Cache-Control: private, max-age=31536000, immutable`; 400 invalid id, 404
+unknown).
+
+Binary position frame (message type 3, little-endian), one replaceable
+slot of one frame per client:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | version = 2 |
+| 1 | u8 | type = 3 |
+| 2 | u16 | flags: bit 0 `reset` (first frame of a stream: epoch, session, geometry or client change; drop trails and interpolation); other bits 0 |
+| 4 | u32 | total length = 36 + 24·n |
+| 8 | u32 | epoch |
+| 12 | u32 | geometry tag (first 4 bytes of the geometry id) |
+| 16 | u64 | sequence (per rate) |
+| 24 | i64 | replay time (ns) |
+| 32 | u8 | n vehicles (<= 60) |
+| 33 | u8 | index of the own vehicle, 255 = none |
+| 34 | u16 | reserved = 0 |
+
+Vehicle record (24 bytes): `u8 id`, `u8 flags` (bit 0 position valid,
+1 stale, 2 discontinuity, 3 heading valid, 4 progress valid, 5 race
+position valid, 6 pit state known, 7 in pit), `u8 race position`, `u8
+quality` (0 unavailable, 1 synthetic, 2 unverified native, 3 verified),
+`f32 x`, `f32 y` (m, geometry coordinate system; NaN when not valid),
+`f32 heading` (rad), `f32 progress` (0-1), `u32 age_ms`. Decoders reject
+unknown flags, wrong lengths, more than 60 vehicles, an out-of-range own
+index, non-zero reserved bytes, unknown quality and non-finite values whose
+valid bit is set. A frame whose epoch differs from the latest
+`track_state` is discarded. Positions are the newest source sample at or
+before the replay time; stale (age > 1 s) vehicles are never interpolated.

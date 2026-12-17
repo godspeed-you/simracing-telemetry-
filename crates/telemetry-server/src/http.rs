@@ -332,6 +332,10 @@ pub fn router(app: Arc<App>) -> Router {
             "/api/v2/comparison",
             get(crate::api2::get_comparison).post(crate::api2::set_comparison),
         )
+        .route(
+            "/api/v2/track/geometry/{id}",
+            get(crate::api2::track_geometry),
+        )
         .route("/api/v2/compare", post(crate::api2::offline_compare))
         .route("/api/v2/export", post(crate::api2::export))
         .route("/api/v2/layouts", post(crate::api2::assign_layout))
