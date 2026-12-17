@@ -300,19 +300,25 @@ async fn seek_during_preparation_and_overlapping_seeks() {
         for k in 1..=5i64 {
             seek(&r, &op, &fx.a, k * 40_000_000_000).await;
         }
-        // the engine applies a seek's epoch asynchronously after the command
-        // returns: wait until the hub's epoch is stable, then the held
-        // comparison must be `preparing` for exactly that epoch
-        let mut latest_epoch = r.hub.epoch();
+        // the source applies queued seeks asynchronously after the commands
+        // return (one epoch per applied seek): wait until the last seek
+        // (200 s; the earlier ones end below it) has been applied, then the
+        // held comparison must be `preparing` for exactly that epoch. A
+        // stable epoch alone is not enough: seeks still in the source queue
+        // can follow a pause longer than the poll interval.
+        let last = 5 * 40_000_000_000i64;
         assert!(
-            eventually(Duration::from_secs(5), || {
-                let e = r.hub.epoch();
-                let ok = e == latest_epoch && cmp_state(&r)["epoch"] == e;
-                latest_epoch = e;
-                ok
+            eventually(Duration::from_secs(10), || {
+                let s = r.hub.state_value();
+                s["position_ns"].as_i64().is_some_and(|p| p >= last)
+                    && s["lifecycle"] != "seeking"
+                    && cmp_state(&r)["epoch"] == r.hub.epoch()
             })
-            .await
+            .await,
+            "last seek applied: {}",
+            r.hub.state_value()
         );
+        let latest_epoch = r.hub.epoch();
         assert_eq!(cmp_state(&r)["status"], "preparing");
         assert_eq!(cmp_state(&r)["epoch"], latest_epoch);
         r.hub.cmpw.hold(false);
@@ -322,6 +328,11 @@ async fn seek_during_preparation_and_overlapping_seeks() {
         assert_eq!(
             st["epoch"], latest_epoch,
             "only the newest epoch is published"
+        );
+        assert_eq!(
+            r.hub.epoch(),
+            latest_epoch,
+            "no epoch change after the seeks"
         );
         let w = r.hub.cmpw.stats();
         println!("worker stats: {w:?}");

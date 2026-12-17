@@ -954,7 +954,14 @@ the sixth client before the server had registered the first five. The
 test now waits until five clients are registered. Product code unchanged.
 The Windows DACL test first used PowerShell `Get-Acl`, which could not load
 its module on the runner (CI run 50040468606); it now reads the descriptor
-natively. Both are recorded with the other failed intermediate runs.
+natively. CI run 50045157438 on the documentation commit `deb9231` failed
+in `seek_during_preparation_and_overlapping_seeks` (published epoch 8, test
+expected 6): the seeks are applied by the replay source asynchronously and
+the test took an epoch that stayed unchanged for two polls as final while
+two seeks were still queued. The comparison was published for the newest
+epoch, so the product behaved correctly; the test now waits until the last
+seek target is applied (25/25 locally, the lifecycle suite 15/15 under CPU
+load). All three are recorded with the other failed intermediate runs.
 
 ### 13.3 Final local verification (think3, final code `c1cc538` plus docs)
 
