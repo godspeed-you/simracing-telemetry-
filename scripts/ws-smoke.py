@@ -57,6 +57,8 @@ def recv_frame(s: socket.socket) -> tuple[int, bytes]:
 
 def main() -> int:
     hostport = sys.argv[1]
+    # Optional protocol version to negotiate (default 1: v1 compatibility).
+    proto = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     host, port = hostport.rsplit(':', 1)
     s = socket.create_connection((host, int(port)), timeout=10)
     key = base64.b64encode(os.urandom(16)).decode()
@@ -71,21 +73,25 @@ def main() -> int:
     if not resp.startswith(b'HTTP/1.1 101'):
         print('ws-smoke: upgrade refused:', resp.split(b'\r\n')[0].decode(errors='replace'))
         return 1
-    send_text(s, json.dumps({'type': 'hello', 'protocols': [1], 'rate_hz': 60, 'channels': None}))
+    send_text(s, json.dumps({'type': 'hello', 'protocols': [proto], 'rate_hz': 60, 'channels': None}))
     order = []
     binary = 0
     deadline = time.time() + 15
     while time.time() < deadline and binary < 3:
         op, payload = recv_frame(s)
         if op == 1:
-            t = json.loads(payload)['type']
+            m = json.loads(payload)
+            t = m['type']
+            if t == 'welcome' and m.get('protocol') != proto:
+                print(f'ws-smoke: negotiated protocol {m.get("protocol")}, expected {proto}')
+                return 1
             if t not in ('heartbeat', 'pong', 'notice'):
                 order.append(t)
         elif op == 2:
             if not order or order[:4] != ['welcome', 'state', 'schema', 'snapshot']:
                 print('ws-smoke: binary frame before schema/snapshot:', order)
                 return 1
-            if len(payload) < 48 or payload[0] != 1 or payload[1] != 1:
+            if len(payload) < 48 or payload[0] != proto or payload[1] != 1:
                 print('ws-smoke: bad frame header')
                 return 1
             binary += 1
@@ -95,7 +101,7 @@ def main() -> int:
     if order[:4] != ['welcome', 'state', 'schema', 'snapshot'] or binary < 3:
         print('ws-smoke: incomplete:', order, 'binary frames:', binary)
         return 1
-    print(f'ws-smoke: PASS ({" -> ".join(order[:4])}, {binary} binary frames)')
+    print(f'ws-smoke: PASS (protocol {proto}: {" -> ".join(order[:4])}, {binary} binary frames)')
     return 0
 
 

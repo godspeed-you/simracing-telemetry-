@@ -1,0 +1,18 @@
+[package]
+name = "telemetry-track"
+description = "Simulator-independent track geometry and vehicle-position model, providers and the position wire format (ADR-0010)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+telemetry-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

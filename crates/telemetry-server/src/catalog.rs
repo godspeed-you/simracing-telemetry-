@@ -66,6 +66,75 @@ pub struct ChannelInfo {
     pub quality: Vec<String>,
     pub sample_count: u64,
     pub kind: &'static str,
+    /// Explicit unit interpretation rule (ADR-0008 §4); absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_interpretation: Option<UnitInterpretation>,
+}
+
+/// An inferred interpretation of a channel's values; the raw values and
+/// the source unit are unchanged.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct UnitInterpretation {
+    pub unit: &'static str,
+    pub status: &'static str,
+    pub rule: &'static str,
+    pub evidence: &'static str,
+}
+
+/// Rule `acevo-motec-g-1`: the AC EVO MoTeC export labels G_LAT/G_LON
+/// `m/s2` while the values are consistent with g (research F, inferred).
+/// Applies only when the user asserted the simulator at import.
+pub const RULE_ACEVO_G: &str = "acevo-motec-g-1";
+
+pub fn is_acevo(simulator: Option<&str>) -> bool {
+    simulator.is_some_and(|s| {
+        let n: String = s
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        n == "assettocorsaevo" || n == "acevo"
+    })
+}
+
+/// Apply metadata-only interpretation rules.
+pub fn interpret(infos: &mut [ChannelInfo], m: &SessionMeta) {
+    let sim = m
+        .identity
+        .simulator
+        .as_ref()
+        .filter(|a| a.origin == "user")
+        .map(|a| a.value.as_str());
+    if !is_acevo(sim) {
+        return;
+    }
+    for c in infos.iter_mut() {
+        if (c.id == "motec.G_LAT" || c.id == "motec.G_LON") && c.source_unit == "m/s2" {
+            c.unit_interpretation = Some(UnitInterpretation {
+                unit: "g",
+                status: "inferred",
+                rule: RULE_ACEVO_G,
+                evidence: "values consistent with g despite the m/s2 export label (docs/research/TELEMETRY-SEMANTICS.md); unverified",
+            });
+        }
+    }
+}
+
+/// Session-specific data flags: tyre surface temperature channels whose
+/// samples are all exactly zero in this session are marked
+/// `all_zero_unavailable` (not exported for this session; not a general
+/// rule that zero is invalid).
+pub fn enrich(infos: &mut [ChannelInfo], s: &telemetry_core::session::Session) {
+    interpret(infos, &s.meta);
+    for (c, d) in infos.iter_mut().zip(&s.channels) {
+        if !c.id.contains("_SURF_TEMP_") || d.is_empty() {
+            continue;
+        }
+        let all_zero = (0..d.len()).all(|i| d.value(i).is_some_and(|(v, _)| v == 0.0));
+        if all_zero && !c.quality.iter().any(|q| q == "all_zero_unavailable") {
+            c.quality.push("all_zero_unavailable".into());
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -176,6 +245,7 @@ pub fn channel_info(c: &ChannelDescriptor) -> ChannelInfo {
         quality: c.quality.iter().map(quality).collect(),
         sample_count: c.sample_count,
         kind: if discrete { "discrete" } else { "continuous" },
+        unit_interpretation: None,
     }
 }
 
@@ -368,7 +438,11 @@ impl Catalog {
             mapping_version: m.source.mapping_version.clone(),
             notes: m.notes.clone(),
             laps_detail: m.laps.iter().map(lap_info).collect(),
-            channels: m.channels.iter().map(channel_info).collect(),
+            channels: {
+                let mut c: Vec<ChannelInfo> = m.channels.iter().map(channel_info).collect();
+                interpret(&mut c, &m);
+                c
+            },
         })
     }
 
@@ -391,4 +465,18 @@ impl Catalog {
             e => CatalogError::Store(e),
         })
     }
+}
+
+/// Remove path-like tokens from a message before it leaves the process.
+pub fn redact_text(s: &str) -> String {
+    s.split_whitespace()
+        .map(|w| {
+            if w.contains('/') || w.contains('\\') {
+                "<path>"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }

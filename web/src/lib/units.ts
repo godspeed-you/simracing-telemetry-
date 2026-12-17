@@ -20,9 +20,11 @@ const BY_SI: Record<string, DisplayUnit[]> = {
     { id: 'mph', label: 'mph', factor: 2.2369362920544, offset: 0 },
     { id: 'm/s', label: 'm/s', factor: 1, offset: 0 },
   ],
+  // m/s² first: converting to g is offered but never the default, because
+  // the AC EVO export labels values in g as m/s2 (ADR-0008 §4).
   'm/s²': [
-    { id: 'g', label: 'g', factor: 1 / G0, offset: 0 },
     { id: 'm/s²', label: 'm/s²', factor: 1, offset: 0 },
+    { id: 'g', label: 'g', factor: 1 / G0, offset: 0 },
   ],
   ratio: [
     { id: '%', label: '%', factor: 100, offset: 0 },
@@ -67,7 +69,12 @@ const BY_SI: Record<string, DisplayUnit[]> = {
 };
 
 /** Display units available for a channel; first entry is the default. */
-export function unitsFor(ch: Pick<ChannelInfo, 'si_unit' | 'to_si' | 'source_unit'> | undefined): DisplayUnit[] {
+export function unitsFor(ch: Pick<ChannelInfo, 'si_unit' | 'to_si' | 'source_unit' | 'unit_interpretation'> | undefined): DisplayUnit[] {
+  if (ch?.unit_interpretation) {
+    // Values are already in the interpreted unit: shown as-is, labelled.
+    const u = ch.unit_interpretation.unit;
+    return [{ id: `interp:${u}`, label: `${u} (inferred)`, factor: 1, offset: 0 }];
+  }
   if (!ch || !ch.si_unit || !ch.to_si) {
     const label = ch?.source_unit ? `${ch.source_unit} (raw)` : 'raw';
     return [{ id: 'raw', label, factor: 1, offset: 0 }];
@@ -79,6 +86,7 @@ export function unitsFor(ch: Pick<ChannelInfo, 'si_unit' | 'to_si' | 'source_uni
 export function converter(ch: ChannelInfo | undefined, unitId: string | undefined): { f: (v: number) => number; unit: DisplayUnit; raw: boolean } {
   const opts = unitsFor(ch);
   const unit = opts.find((u) => u.id === unitId) ?? opts[0]!;
+  if (unit.id.startsWith('interp:')) return { f: (v) => v, unit, raw: false };
   if (!ch || !ch.to_si || unit.id === 'raw') return { f: (v) => v, unit, raw: true };
   const [scale, offset] = ch.to_si;
   return { f: (v) => (v * scale + offset) * unit.factor + unit.offset, unit, raw: false };

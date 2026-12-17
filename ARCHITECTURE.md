@@ -1,12 +1,15 @@
 # Architecture
 Status: proposed target architecture; ADRs record rationale. The v0.0.1
-release (SPEC-001, replay-only) and the v0.0.2 release (SPEC-002,
-replay-only server and dashboard) implement the parts listed under
-"Implementation status" below. Everything else in this document is still
-design, not implementation.
+release (SPEC-001, replay-only), the v0.0.2 release (SPEC-002,
+replay-only server and dashboard) and the v0.0.3 release (SPEC-003B,
+replay-only reference engine, PIN pairing and track map) implement the
+parts listed under "Implementation status" below.
+Everything else in this document is still design, not implementation.
 
 ## Components
-Rust workspace: `telemetry-core` (units, samples, sessions, capabilities, source contracts), `telemetry-motec` (LD/LDX and optional CSV), `telemetry-replay` (virtual clock), `telemetry-storage` (SQLite metadata + immutable compressed chunks), `telemetry-analysis` (pure algorithms), `telemetry-server` (Axum HTTP/WS), `telemetry-acevo` (Windows adapter), `telemetry-windows` (lifecycle), `telemetry-cli` (single binary). Avoid empty crates until needed. Svelte/TypeScript frontend, project-owned Canvas 2D plot renderer (uPlot rejected because it needs one shared x-array; ADR-0004); static build embedded in executable. No Node or Python runtime dependency in release. Linux supports import, replay, server and analysis; Windows adds native acquisition. Adapter dependencies must not enter core.
+Rust workspace: `telemetry-core` (units, samples, sessions, capabilities, source contracts), `telemetry-motec` (LD/LDX and optional CSV), `telemetry-replay` (virtual clock), `telemetry-storage` (SQLite metadata + immutable compressed chunks), `telemetry-analysis` (pure algorithms), `telemetry-reference` (reference service over the store, shared by CLI and server), `telemetry-track` (pure track geometry and vehicle-position model, providers and the position wire format; ADR-0010), `telemetry-server` (Axum HTTP/WS), `telemetry-acevo` (Windows adapter), `telemetry-windows` (lifecycle), `telemetry-cli` (single binary). Avoid empty crates until needed. Svelte/TypeScript frontend, project-owned Canvas 2D plot renderer (uPlot rejected because it needs one shared x-array; ADR-0004); static build embedded in executable. No Node or Python runtime dependency in release. Linux supports import, replay, server and analysis; Windows adds native acquisition. Adapter dependencies must not enter core.
+
+Research code (`research/`, SPEC-003A) is outside the workspace and the release: a Python study library and an LD dump tool used to evaluate algorithms. The product never imports it; algorithms adopted for SPEC-003B are re-implemented in Rust (`docs/design/REFERENCE-ENGINE-PROPOSAL.md`).
 
 ```mermaid
 flowchart LR
@@ -23,7 +26,7 @@ flowchart LR
   B --> U
 ```
 
-## Implementation status (v0.0.2, 2026-12-10)
+## Implementation status (v0.0.3, 2026-12-17)
 
 Columns: **implemented** = code exists on `main` (v0.0.2); **tested** =
 automated tests in CI on Linux and Windows unless noted; **cross-checked** =
@@ -42,10 +45,66 @@ Evidence: `docs/evidence/SPEC-001.md` and `docs/evidence/SPEC-002.md`.
 | `telemetry-cli` (`simtel`) | yes | CLI integration tests incl. parallel processes | no | — |
 | `telemetry-server`: Axum/hyper HTTP + WebSocket, one shared replay hub (30/60 Hz ticks, per-client replaceable frame slot + bounded reliable queue, epochs), catalog over read-only store handles, pairing/roles/CSRF/Host-Origin policy, optional rustls TLS, embedded assets (ADR-0004, `docs/PROTOCOL-002.md`) | yes | unit tests, Rust/TS golden vectors, 17 integration tests (security, fanout and slow clients, control path, epochs, source switch under load, shutdown bound, CLI import while serving); release smoke and real-data benchmarks and 30-min soak (Linux, local) | internal review only (`docs/evidence/SPEC-002.md` §review); no independent review yet | native live source (SPEC-005); reverse-proxy deployment |
 | Frontend (`web/`): Svelte 5 + TypeScript, telemetry store with bounded rings, typed widget registry (13 widgets), layout schema/profiles/editor, Canvas plots (`docs/WIDGETS-002.md`) | yes | vitest unit tests; Playwright Chromium e2e at 800×480 to 2560×1440, DPR 1/2, touch and keyboard; WebKit smoke in CI only | no | physical tablet (SPEC-005); reference/delta widgets (SPEC-003) |
-| `telemetry-analysis`, `telemetry-windows` | **no** | — | — | SPEC-003 to SPEC-005; constraints in `docs/SPEC-002-003-CONSTRAINTS.md` |
+| `telemetry-analysis` (SPEC-003B, v0.0.3): versioned odometer, curvature grid, anchors, causal comparator with bounded corrections, reference laps, interval facts/classes, relations, metrics, synthetic model (ADR-0006) | yes (v0.0.3) | R01/R02/R06 synthetic gates incl. negative controls, generated-track sweeps | Python research cross-check (CI research job) | verified position provider (SPEC-005) |
+| `telemetry-reference` (SPEC-003B, v0.0.3): session analysis, relation index, families, layout identity, classification, references (identity, validation, cache), offline comparison and reports (ADR-0005) | yes (v0.0.3) | service tests; R03 real-corpus regression (local, private) | real corpus against SPEC-003A research outputs | — |
+| `telemetry-storage` catalog v2 (SPEC-003B, v0.0.3): explicit migration, evidence/relations/overrides/references/selection tables, derived cache | yes (v0.0.3) | R07 migration tests on a real v1 store written by the released v0.0.2 binary | legacy-binary refusal with the released v0.0.2 binary (local) | — |
+| `telemetry-server` protocol 2 and `/api/v2` (SPEC-003B, v0.0.3): shared comparison on the replay pump, comparison frames/corrections/snapshots, offline compare/export (ADR-0007, `docs/PROTOCOL-003.md`) | yes (v0.0.3) | integration tests incl. replay/offline equivalence, epoch ordering, roles, limits, v1 compatibility; Rust/TS v2 golden vectors | independent acceptance review (v0.0.3) | — |
+| Frontend reference widgets (SPEC-003B, v0.0.3): `reference.delta` v2, `reference.trace`, `reference.events`, `reference.select`, Compare preset, G-G unit correction (ADR-0008) | yes (v0.0.3) | vitest; Playwright at 5 viewports × DPR 1/2 | no | physical tablet (SPEC-005) |
+| `telemetry-track` and the track map (SPEC-003B, v0.0.3): geometry/position model, providers, `track-1` stream, `track.map` widget (ADR-0010) | yes (v0.0.3), **synthetic positions only** | model, accuracy, protocol, vitest and Playwright tests; map performance matrix | independent acceptance review (v0.0.3) | native position provider and learned geometry (SPEC-005) |
+| PIN pairing and local admin (SPEC-003B, v0.0.3; ADR-0009) | yes (v0.0.3) | unit, integration, Windows DACL and Playwright tests; soak pairing cycles | independent acceptance review and CR-019 (v0.0.3) | Windows Service operation (SPEC-005) |
+| `telemetry-windows` | **no** | — | — | SPEC-005 |
 
 Concurrency contracts that later milestones build on: store ownership and
 locking in `docs/STORAGE.md`, replay control semantics in `docs/REPLAY.md`.
+
+## Reference comparison (SPEC-003B)
+
+`telemetry-analysis` is pure (no I/O, no async). One causal comparator
+consumes current samples in time order; the server drives it from the
+stored session with the replay position as the clock, so the finalized
+replay result is bit-identical to the offline comparison (the fold of the
+same events). The reference side is a precomputed past interval. Anchors
+are confirmed only after their full right-side window; between anchors
+the output is provisional for at most 300 m, then unavailable; accepted
+anchors issue revision-numbered, bounded corrections. Seeks rebuild by
+bounded prefix replay. `telemetry-reference` keeps every store-facing
+rule (identity, eligibility, compatibility, caching) in one place for the
+CLI and the server. See ADR-0005 to ADR-0008 and `docs/PROTOCOL-003.md`.
+
+### Comparison lifecycle (ADR-0007 amendment 1)
+
+Preparations are numbered and run one at a time on a blocking worker;
+only the newest request for the current session load is installed.
+Prefix rebuilds run on one comparison worker thread (latest job wins,
+cancellation between 2 s chunks, at most one at a time); the hub lock is
+held only to publish a current result and absorb the samples delivered
+meanwhile. Clients see `preparing` until then.
+
+## Track map (SPEC-003B CR-018, ADR-0010)
+
+Static geometry (`simtel-geometry-1`, local files in `<store>/tracks/`),
+dynamic vehicle positions, track/layout identity and quality/provenance
+are separate. Positions come only from explicit per-source channel maps;
+only the synthetic map exists, so real MoTeC recordings are reported as
+unavailable (no dead reckoning, no distance or alignment as position).
+The server matches geometry by layout identity and coordinate system,
+computes one position frame per rate (20/10 Hz) from the replay position
+(newest sample at or before it) and delivers it through a one-frame slot
+per opted-in v2 client; `track_state` precedes frames of every epoch. The
+geometry itself is fetched once per content id. The dashboard's
+`track.map` widget renders on a canvas, never interpolates across
+discontinuities and links to the shared plot cursor. Native AC EVO
+positions and learned geometry plug into the provider interfaces later
+(SPEC-005).
+
+## Pairing (SPEC-003B CR-017, ADR-0009)
+
+Default pairing uses two single-use four-digit PINs per 5-minute window
+with per-client and global failure limits and a lockout that only a local
+rearm (server terminal or loopback admin listener with a token file)
+clears; high-entropy codes remain available and are required for
+wildcard and non-private binds. Sessions after pairing are unchanged
+(256-bit tokens, CSRF, roles).
 
 ## Data path
 Source produces typed envelopes with monotonic acquisition time, source timestamp if available, sequence, channel validity, session identity and capabilities. Recorder subscribes before display decimation. Analysis consumes timestamped data without UI coupling. Bounded queues; acquisition never waits for a slow browser. Recorder overflow must emit explicit gap events and mark recording incomplete, not silently lose samples. Fanout coalesces stale display samples; reliable control/session events separate from replaceable samples. Disconnects invalidate data, reconnect sends fresh snapshot and schema. Use virtual clock for deterministic replay, no wall-clock dependencies in analysis.

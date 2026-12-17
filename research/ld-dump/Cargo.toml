@@ -1,0 +1,17 @@
+# SPEC-003A research tool, deliberately NOT part of the workspace (see the
+# root Cargo.toml `exclude`). It decodes LD/LDX files with the cross-checked
+# product reader and writes the raw channel arrays to a private directory for
+# the Python experiments in research/reference. Nothing here ships in simtel.
+[package]
+name = "ld-dump"
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+telemetry-motec = { path = "../../crates/telemetry-motec" }
+telemetry-core = { path = "../../crates/telemetry-core" }
+serde_json = "1"
+
+[workspace]

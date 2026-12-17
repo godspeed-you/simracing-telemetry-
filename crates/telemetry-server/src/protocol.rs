@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 pub const PROTOCOL_VERSION: u8 = 1;
+/// Versions this server negotiates, highest first (ADR-0007 §1).
+pub const SUPPORTED_PROTOCOLS: [u8; 2] = [2, 1];
 pub const MSG_FRAME: u8 = 1;
 pub const HEADER_LEN: usize = 48;
 pub const BLOCK_HEADER_LEN: usize = 12;

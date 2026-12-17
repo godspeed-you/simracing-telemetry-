@@ -5,15 +5,21 @@
 //! The server only reads the store (read-only handles, no write lock), plays
 //! at most one replay, and never claims a live simulator source.
 
+pub mod admin;
+mod api2;
 pub mod assets;
 pub mod auth;
 pub mod catalog;
+pub mod cmpworker;
+pub mod comparison;
 pub mod config;
 pub mod diag;
 mod http;
 pub mod hub;
+pub mod memory;
 mod net;
 pub mod protocol;
+pub mod track;
 mod ws;
 
 pub use config::{AddrClass, ConfigError, HostPolicy, ServeConfig, TlsFiles};
@@ -68,11 +74,20 @@ pub struct ShutdownReport {
 }
 
 /// A bound, ready-to-run server.
+/// The loopback admin listener of PIN mode (ADR-0009 §4).
+struct AdminEndpoint {
+    listener: TcpListener,
+    admin: Arc<admin::Admin>,
+    file: std::path::PathBuf,
+    token: String,
+}
+
 pub struct Server {
     listener: TcpListener,
     app: Arc<http::App>,
     tls: Option<tokio_rustls::TlsAcceptor>,
     codes: PairingCodes,
+    admin: Option<AdminEndpoint>,
     warnings: Vec<String>,
     max_connections: usize,
     socket_send_buffer: Option<usize>,
@@ -100,8 +115,10 @@ impl Server {
             Some(t) => Some(net::tls_acceptor(&t.cert, &t.key).map_err(ServeError::Tls)?),
             None => None,
         };
-        let (auth, codes) = Auth::new(cfg.lan, cfg.browser_control)
-            .map_err(|_| ServeError::Startup("OS random source unavailable".into()))?;
+        let mode = config::pairing_mode(&cfg);
+        let (auth, codes) =
+            Auth::with_pairing(cfg.lan, cfg.browser_control, mode, cfg.pairing_window)
+                .map_err(|_| ServeError::Startup("OS random source unavailable".into()))?;
         let auth = Arc::new(auth);
         let hub = Hub::new(
             catalog.clone(),
@@ -111,6 +128,7 @@ impl Server {
                 max_channels: cfg.max_channels,
                 max_session_samples: cfg.max_session_samples,
                 write_timeout: cfg.write_timeout,
+                synthetic_field: cfg.synthetic_field,
             },
         );
         hub.set_initial_speed(cfg.initial_speed);
@@ -122,7 +140,7 @@ impl Server {
         let mut warnings = Vec::new();
         if cfg.lan && cfg.tls.is_none() {
             warnings.push(
-                "LAN mode over plain HTTP: pairing codes, session cookies and telemetry are NOT encrypted. \
+                "LAN mode over plain HTTP: PINs, pairing codes, session cookies and telemetry are NOT encrypted. \
                  Use only on a trusted home network, or configure --tls-cert/--tls-key."
                     .into(),
             );
@@ -143,6 +161,38 @@ impl Server {
                     .into(),
             );
         }
+        // PIN mode: local rearming through a loopback admin listener
+        let mut admin = None;
+        if mode == auth::PairingMode::Pin && cfg.local_admin && (cfg.lan || cfg.browser_control) {
+            let started = async {
+                let l = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+                    .await
+                    .ok()?;
+                let addr = l.local_addr().ok()?;
+                let (a, token) = admin::Admin::new(auth.clone(), addr)?;
+                let f = admin::AdminFile {
+                    format: admin::ADMIN_FORMAT.into(),
+                    addr: addr.to_string(),
+                    token: token.clone(),
+                    pid: std::process::id(),
+                };
+                let file = admin::write_file(&cfg.store, &f).ok()?;
+                Some(AdminEndpoint {
+                    listener: l,
+                    admin: a,
+                    file,
+                    token,
+                })
+            };
+            match started.await {
+                Some(e) => admin = Some(e),
+                None => warnings.push(
+                    "local pairing rearm unavailable (cannot create the owner-only admin file in the \
+                     store); use the server terminal to start pairing again"
+                        .into(),
+                ),
+            }
+        }
         if let Some(id) = &cfg.initial_session {
             hub.startup_select(id, cfg.autoplay)
                 .await
@@ -157,12 +207,14 @@ impl Server {
             lan: cfg.lan,
             max_clients: cfg.max_clients,
             cookie: http::cookie_name_for(cfg.tls.is_some(), port),
+            v2: Default::default(),
         });
         Ok(Server {
             listener,
             app,
             tls,
             codes,
+            admin,
             warnings,
             max_connections: cfg.max_connections,
             socket_send_buffer: cfg.socket_send_buffer,
@@ -182,6 +234,16 @@ impl Server {
     /// Codes to show once on the server's own terminal.
     pub fn pairing_codes(&self) -> &PairingCodes {
         &self.codes
+    }
+
+    /// The auth state (pairing status, rearm from the server terminal).
+    pub fn auth(&self) -> Arc<Auth> {
+        self.app.auth.clone()
+    }
+
+    /// Where the local admin file was written (PIN mode).
+    pub fn admin_file(&self) -> Option<&std::path::Path> {
+        self.admin.as_ref().map(|a| a.file.as_path())
     }
 
     pub fn warnings(&self) -> &[String] {
@@ -213,6 +275,25 @@ impl Server {
             }
         });
         let router = http::router(self.app.clone());
+        let (admin_stop, admin_rx) = tokio::sync::watch::channel(false);
+        let mut admin_file = None;
+        let admin_join = match self.admin {
+            Some(a) => {
+                admin_file = Some((a.file.clone(), a.token.clone()));
+                let mut rx = admin_rx.clone();
+                Some(tokio::spawn(net::serve(
+                    a.listener,
+                    admin::router(a.admin),
+                    None,
+                    8,
+                    None,
+                    async move {
+                        let _ = rx.changed().await;
+                    },
+                )))
+            }
+            None => None,
+        };
         net::serve(
             self.listener,
             router,
@@ -222,6 +303,13 @@ impl Server {
             shutdown,
         )
         .await;
+        let _ = admin_stop.send(true);
+        if let Some(j) = admin_join {
+            let _ = tokio::time::timeout(Duration::from_secs(2), j).await;
+        }
+        if let Some((f, t)) = admin_file {
+            admin::remove_file(&f, &t);
+        }
         let replay_stopped = hub.shutdown().await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while hub.client_count() > 0 && tokio::time::Instant::now() < deadline {

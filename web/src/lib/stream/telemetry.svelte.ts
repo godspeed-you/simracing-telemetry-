@@ -3,7 +3,11 @@
 // is coarse (state/schema/connection + one `tick` per animation frame);
 // sample data lives in bounded rings outside Svelte's reactivity.
 
-import { decodeFrame, V_GAP, V_INVALID, type Frame } from '../protocol/frame';
+import { decodeFrame, SUPPORTED_PROTOCOLS, V_GAP, V_INVALID, type Frame } from '../protocol/frame';
+import { decodeCmpFrame, isComparisonFrame } from '../protocol/cmpframe';
+import { Comparison } from './comparison.svelte';
+import { TrackStore } from './track.svelte';
+import { decodePosFrame, isPositionFrame } from '../track/posframe';
 import {
   parseServerMsg,
   type ChannelInfo,
@@ -84,6 +88,11 @@ export class Telemetry {
     reconnects: 0,
     buildMismatch: false,
   });
+
+  /** Track map positions (protocol 2 extension track-1). */
+  track = new TrackStore();
+  /** Shared comparison stream (protocol 2). */
+  cmp = new Comparison();
 
   /** Source position (ns), updated per frame/heartbeat (non-reactive). */
   positionNs = 0;
@@ -219,7 +228,7 @@ export class Telemetry {
     this.lastSeq = null;
     ws.onopen = () => {
       this.sent = { channels: this.capped(), rate: this.rate };
-      ws.send(JSON.stringify({ type: 'hello', protocols: [1], rate_hz: this.sent.rate, channels: this.sent.channels }));
+      ws.send(JSON.stringify({ type: 'hello', protocols: [...SUPPORTED_PROTOCOLS], rate_hz: this.sent.rate, channels: this.sent.channels, comparison: true, positions: true }));
       this.lastMsg = performance.now();
     };
     ws.onmessage = (ev) => {
@@ -234,6 +243,8 @@ export class Telemetry {
       this.welcome = null;
       this.sent = null;
       this.clearHistory();
+      this.cmp.disconnect();
+      this.track.disconnect();
       if (ev.code === 4401 || ev.code === 4403) {
         this.conn = 'failed';
         this.connError = 'auth';
@@ -281,6 +292,7 @@ export class Telemetry {
       ws.close();
       this.welcome = null;
       this.clearHistory();
+      this.cmp.disconnect();
       this.conn = 'disconnected';
       this.scheduleReconnect();
     } else if (silent > STALE_MS) {
@@ -345,6 +357,23 @@ export class Telemetry {
       case 'error':
         this.connError = m.code;
         break;
+      case 'track_state':
+        this.track.applyState(m);
+        this.dirty = true;
+        break;
+      case 'comparison_state':
+        this.cmp.applyState(m);
+        this.dirty = true;
+        break;
+      case 'comparison_snapshot':
+        if (this.cmp.applySnapshot(m)) this.dirty = true;
+        break;
+      case 'comparison_correction':
+        if (this.cmp.applyCorrection(m)) this.dirty = true;
+        break;
+      case 'comparison_run':
+        if (this.cmp.applyRun(m)) this.dirty = true;
+        break;
       default:
         break;
     }
@@ -381,6 +410,25 @@ export class Telemetry {
   }
 
   private onBinary(buf: ArrayBuffer): void {
+    if (isPositionFrame(buf)) {
+      try {
+        if (this.track.applyFrame(decodePosFrame(buf))) this.dirty = true;
+      } catch {
+        this.connError = 'bad_frame';
+      }
+      this.stats.bytesRx += buf.byteLength;
+      return;
+    }
+    if (isComparisonFrame(buf)) {
+      try {
+        if (this.cmp.applyFrame(decodeCmpFrame(buf))) this.dirty = true;
+      } catch {
+        this.connError = 'bad_frame';
+      }
+      this.stats.bytesRx += buf.byteLength;
+      this.bytesWindow += buf.byteLength;
+      return;
+    }
     const n = this.schema?.channels.length ?? 0;
     // Drop frames of another epoch before the strict decode, which checks
     // channel indices against the *current* schema.
@@ -390,7 +438,7 @@ export class Telemetry {
     }
     let f: Frame;
     try {
-      f = decodeFrame(buf, n);
+      f = decodeFrame(buf, n, this.welcome?.protocol ?? 1);
     } catch {
       this.connError = 'bad_frame';
       return;

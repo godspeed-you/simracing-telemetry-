@@ -12,6 +12,14 @@ export interface AuthInfo {
   mode: 'local' | 'lan';
   pairing_required: boolean;
   control_enabled: boolean;
+  /** Pairing mode and state (ADR-0009); never contains PINs. */
+  pairing?: PairingStatus;
+}
+
+export interface PairingStatus {
+  mode: 'pin' | 'code';
+  state: 'open' | 'expired' | 'locked' | 'closed' | 'not_required';
+  expires_in_s: number | null;
 }
 
 export interface Capabilities {
@@ -121,6 +129,98 @@ export const api = {
     for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== null) body[k] = v;
     return call<CommandResult>('POST', '/api/v1/replay/commands', body);
   },
+};
+
+// ------------------------------------------------------------- API v2
+
+export interface IntervalInfo {
+  index: number;
+  key: string;
+  start: { t_ns: number; source: string; raw_value: number | null; unit: string | null; resolution_ns: number; speed_mps: number | null; note: string | null };
+  end: { t_ns: number; source: string; raw_value: number | null; unit: string | null; resolution_ns: number; speed_mps: number | null; note: string | null };
+  class: 'verified' | 'consistent' | 'inconsistent' | 'interrupted' | 'partial';
+  reasons: string[];
+  duration_ns: number;
+  distance_m: number | null;
+  turns: number | null;
+  resets: number;
+  stops: number;
+  reverse: boolean;
+  breaks: number;
+  bridged: number;
+  timing: string;
+  direction: string | null;
+  distance_check: string;
+}
+
+export interface SessionAnalysis {
+  session_id: string;
+  analysis: {
+    session: string;
+    car: string | null;
+    simulator: string | null;
+    layout: { status: string; layout: string | null; reason: string | null; evidence: { source: string; layout: string; raw: string; active: boolean }[] };
+    duplicate_of: string | null;
+    family_coverage: string | null;
+    stats: { limiter_mps: number | null; limiter_n: number; median_m: number | null; closed_n: number };
+    timing_domain: string;
+    intervals: IntervalInfo[];
+    missing: string[];
+    lap_beacon: string;
+  };
+  family: { members: string[]; representative: string; coverage: string; notes: string[] } | null;
+  relations: { a: string; b: string; kind: string; run_samples: number; evidence: string }[];
+  relations_evaluated: boolean;
+}
+
+export interface ReferenceInfo {
+  id: string;
+  version: number;
+  kind: string;
+  label: string;
+  car: string;
+  layout: string;
+  status: string;
+  status_reason: string | null;
+  session_id: string;
+  interval_key: string;
+  t0_ns: number;
+  t1_ns: number;
+  eligible: boolean;
+  unavailable_reason: string | null;
+  selection_slot: number | null;
+}
+
+export interface CompareRequest {
+  session_id: string;
+  interval_key: string;
+  references: string[];
+  partial_start_ns?: number;
+}
+
+export const api2 = {
+  capabilities: () => call<Record<string, unknown>>('GET', '/api/v2/capabilities'),
+  /** Track geometry by content id (immutable; ADR-0010). */
+  trackGeometry: (id: string) => call<unknown>('GET', `/api/v2/track/geometry/${encodeURIComponent(id)}`),
+  analysis: (id: string) => call<SessionAnalysis>('GET', `/api/v2/sessions/${encodeURIComponent(id)}/analysis`),
+  references: () => call<{ references: ReferenceInfo[] }>('GET', '/api/v2/references'),
+  trace: (id: string, roles: string[]) =>
+    call<{ reference_id: string; length_m: number; duration_s: number; anchors_m: number[]; channels: { role: string; unit?: string; available: boolean; decimated?: boolean; d_m?: number[]; v?: number[] }[] }>(
+      'GET',
+      `/api/v2/references/${encodeURIComponent(id)}/trace?channels=${encodeURIComponent(roles.join(','))}`,
+    ),
+  createReference: (b: { session_id: string; interval_key: string; label: string; partial?: [number, number] }) => call<{ result: { id: string; version: number }; orphaned: unknown[] }>('POST', '/api/v2/references', b),
+  retire: (id: string) => call('POST', `/api/v2/references/${encodeURIComponent(id)}/retire`),
+  relabel: (id: string, label: string) => call('POST', `/api/v2/references/${encodeURIComponent(id)}/relabel`, { label }),
+  comparison: () => call<{ state: unknown; epoch: number }>('GET', '/api/v2/comparison'),
+  setComparison: (references: string[], epoch?: number) => call('POST', '/api/v2/comparison', epoch === undefined ? { references } : { references, epoch }),
+  compare: (r: CompareRequest) => call<Record<string, unknown>>('POST', '/api/v2/compare', r),
+  export: (r: CompareRequest) => call<{ format: string; report: unknown; traces_csv: string; events_csv: string }>('POST', '/api/v2/export', r),
+  assignLayout: (session_id: string, layout: string | null) => call('POST', '/api/v2/layouts', { session_id, layout, confirm: true }),
+  undoLayout: (session_id: string) => call('POST', '/api/v2/layouts/undo', { session_id }),
+  family: (op: 'split' | 'merge' | 'representative', a: string, b?: string) => call('POST', '/api/v2/families', b ? { op, a, b } : { op, a }),
+  familyUndo: (id: number) => call('POST', '/api/v2/families/undo', { id }),
+  overrides: () => call<{ overrides: unknown[]; log: { at_unix: number; actor: string; action: string; detail: string }[] }>('GET', '/api/v2/overrides'),
 };
 
 export function streamUrl(): string {

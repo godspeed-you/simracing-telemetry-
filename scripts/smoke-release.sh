@@ -63,10 +63,13 @@ grep -qi "^content-security-policy: default-src 'self'" "$work/h.txt" || { echo 
 asset=$(echo "$page" | grep -o '/assets/[^"]*\.js' | head -n1)
 curl -fsS -o /dev/null "$base$asset" || { echo "asset $asset not served"; exit 1; }
 if echo "$page" | grep -Eq 'https?://'; then echo "index.html references an external URL"; exit 1; fi
-curl -fsS "$base/api/v1/capabilities" | grep -q '"protocols":\[1\]' || { echo "capabilities failed"; exit 1; }
+# Protocol 2 with v1 compatibility (SPEC-003B, ADR-0007).
+curl -fsS "$base/api/v1/capabilities" | grep -q '"protocols":\[2,1\]' || { echo "capabilities failed"; exit 1; }
+curl -fsS "$base/api/v2/capabilities" >/dev/null || { echo "v2 capabilities failed"; exit 1; }
 code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$base/api/v1/health")
 [ "$code" = 403 ] || { echo "foreign Host not rejected ($code)"; exit 1; }
-"$py" "$here/ws-smoke.py" "$addr"
+"$py" "$here/ws-smoke.py" "$addr" 1
+"$py" "$here/ws-smoke.py" "$addr" 2
 kill "$spid" 2>/dev/null || true
 wait "$spid" 2>/dev/null || true
 step "serve: embedded UI, API, Host check and WebSocket ok"

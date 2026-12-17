@@ -1,0 +1,181 @@
+{
+ "anchor_corr_min": {
+  "max": 0.9125938915593751,
+  "median": 0.9034980738044773,
+  "min": 0.9004574516482478
+ },
+ "anchor_residual_rms_m_median": {
+  "deadreckon": 1687.4114424648021,
+  "distance": 7.331955793482102,
+  "dtw_curv": 15.381408575969168,
+  "dtw_speed": 40.943355949066174,
+  "normalized": 4.632920539076527
+ },
+ "anchor_spacing_max_m": {
+  "max": 2358.7150098916936,
+  "median": 2347.7058475178346,
+  "min": 1538.0
+ },
+ "anchor_spacing_median_m": {
+  "max": 210.0,
+  "median": 195.0,
+  "min": 170.0
+ },
+ "anchors_matched": {
+  "max": 77.0,
+  "median": 71.0,
+  "min": 63.0
+ },
+ "cycle_consistency": {
+  "anchored": {
+   "max_m": 21.18387708368573,
+   "rms_max_m": 4.9664758412628816,
+   "rms_median_m": 3.7066597958297627
+  },
+  "deadreckon": {
+   "max_m": 13058.524575108499,
+   "rms_max_m": 6055.311256525677,
+   "rms_median_m": 171.424839641432
+  },
+  "distance": {
+   "max_m": 0.0,
+   "rms_max_m": 0.0,
+   "rms_median_m": 0.0
+  },
+  "dtw_curv": {
+   "max_m": 287.0,
+   "rms_max_m": 34.810634046136364,
+   "rms_median_m": 22.416013029311507
+  },
+  "dtw_speed": {
+   "max_m": 412.5887005170807,
+   "rms_max_m": 48.86721144561016,
+   "rms_median_m": 24.365701506570076
+  },
+  "normalized": {
+   "max_m": 7.275957614183426e-12,
+   "rms_max_m": 1.4763685485673459e-12,
+   "rms_median_m": 1.4632627228184916e-12
+  }
+ },
+ "disagreement_vs_anchored_max_m": {
+  "deadreckon": 13058.524575108499,
+  "distance": 27.9901535680292,
+  "dtw_curv": 275.436445164808,
+  "dtw_speed": 307.1047762933722,
+  "normalized": 19.1767493350344
+ },
+ "disagreement_vs_anchored_rms_m": {
+  "deadreckon": {
+   "max": 6019.740196783909,
+   "median": 2356.13940533039
+  },
+  "distance": {
+   "max": 15.42551132570483,
+   "median": 6.8055495485772814
+  },
+  "dtw_curv": {
+   "max": 34.30785473001045,
+   "median": 19.92612843563045
+  },
+  "dtw_speed": {
+   "max": 52.61191711187735,
+   "median": 34.15136417778242
+  },
+  "normalized": {
+   "max": 5.184068959088555,
+   "median": 4.095486694334047
+  }
+ },
+ "dtw_curv_disagreement_rms_m_median": {
+  "corner": 19.003929591713884,
+  "straight": 22.443049746234554
+ },
+ "event_difference_by_method": {
+  "anchored": {
+   "median_abs_m": 11.759578421405422,
+   "n": 510,
+   "p90_abs_m": 49.5945784354377
+  },
+  "deadreckon": {
+   "median_abs_m": 240.36587648391628,
+   "n": 510,
+   "p90_abs_m": 4674.3683593686965
+  },
+  "distance": {
+   "median_abs_m": 14.9684313421576,
+   "n": 510,
+   "p90_abs_m": 53.67644347084718
+  },
+  "dtw_curv": {
+   "median_abs_m": 14.22268010005547,
+   "n": 510,
+   "p90_abs_m": 64.69531657831159
+  },
+  "dtw_speed": {
+   "median_abs_m": 10.839747693764366,
+   "n": 510,
+   "p90_abs_m": 69.41528487939345
+  },
+  "normalized": {
+   "median_abs_m": 12.554337713466339,
+   "n": 510,
+   "p90_abs_m": 49.451911073302576
+  }
+ },
+ "lap_length_m": {
+  "max": 20717.482745204918,
+  "min": 20693.705847517835
+ },
+ "laps": 6,
+ "loao_max_m": {
+  "max": 14.0,
+  "median": 10.37060702875442,
+  "min": 6.854368932038824
+ },
+ "loao_p95_m": {
+  "max": 8.39107142857147,
+  "median": 6.6642933537041475,
+  "min": 4.807947867298117
+ },
+ "loao_rms_m": {
+  "max": 3.9757776670650173,
+  "median": 3.2824456479014334,
+  "min": 2.3550491953308956
+ },
+ "pairs": 15,
+ "runtime_per_pair_s": {
+  "anchored": {
+   "max": 0.08476118202088401,
+   "median": 0.07141300698276609
+  },
+  "deadreckon": {
+   "max": 0.06941341800848022,
+   "median": 0.05895885999780148
+  },
+  "distance": {
+   "max": 0.00019214200438000262,
+   "median": 6.755499634891748e-05
+  },
+  "dtw_curv": {
+   "max": 0.46644992599613033,
+   "median": 0.4191801709821448
+  },
+  "dtw_speed": {
+   "max": 0.4667642029817216,
+   "median": 0.4075703269918449
+  },
+  "normalized": {
+   "max": 0.00028838400612585247,
+   "median": 4.406797233968973e-05
+  }
+ },
+ "runtime_total_s": 22.14140662099817,
+ "steer_corr_aligned_median": {
+  "anchored": 0.9366524546176251,
+  "distance": 0.9245782230984565,
+  "dtw_curv": 0.9455691547988335,
+  "normalized": 0.9318211587297741
+ },
+ "triples": 20
+}

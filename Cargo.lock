@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-acevo"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1270,16 +1270,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "telemetry-analysis"
+version = "0.0.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "telemetry-core",
+]
+
+[[package]]
 name = "telemetry-cli"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "clap",
  "serde",
  "serde_json",
  "telemetry-acevo",
+ "telemetry-analysis",
  "telemetry-core",
  "telemetry-inventory",
  "telemetry-motec",
+ "telemetry-reference",
  "telemetry-replay",
  "telemetry-server",
  "telemetry-storage",
@@ -1288,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1297,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-inventory"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1309,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-motec"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "quick-xml",
  "serde",
@@ -1318,8 +1329,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "telemetry-reference"
+version = "0.0.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "telemetry-analysis",
+ "telemetry-core",
+ "telemetry-motec",
+ "telemetry-storage",
+ "telemetry-track",
+]
+
+[[package]]
 name = "telemetry-replay"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "crossbeam-channel",
  "sha2",
@@ -1329,13 +1354,14 @@ dependencies = [
 
 [[package]]
 name = "telemetry-server"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "axum",
  "futures-util",
  "getrandom 0.4.4",
  "hyper",
  "hyper-util",
+ "libc",
  "rcgen",
  "rustls",
  "rustls-pki-types",
@@ -1343,19 +1369,23 @@ dependencies = [
  "serde_json",
  "sha2",
  "socket2",
+ "telemetry-analysis",
  "telemetry-core",
  "telemetry-motec",
+ "telemetry-reference",
  "telemetry-replay",
  "telemetry-storage",
+ "telemetry-track",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tower",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "telemetry-storage"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "libc",
  "rusqlite",
@@ -1365,6 +1395,16 @@ dependencies = [
  "telemetry-core",
  "telemetry-motec",
  "zstd",
+]
+
+[[package]]
+name = "telemetry-track"
+version = "0.0.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "telemetry-core",
 ]
 
 [[package]]

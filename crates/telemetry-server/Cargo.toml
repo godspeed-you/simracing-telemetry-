@@ -13,6 +13,9 @@ build = "build.rs"
 telemetry-core.workspace = true
 telemetry-storage.workspace = true
 telemetry-replay.workspace = true
+telemetry-analysis.workspace = true
+telemetry-reference.workspace = true
+telemetry-track.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -27,6 +30,14 @@ rustls-pki-types = { version = "1.16.0", features = ["std"] }
 getrandom = "0.4.4"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 socket2 = "0.6.5"
+
+[target.'cfg(windows)'.dependencies]
+# owner-only admin token file (src/admin.rs, CR-019)
+windows-sys.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+# mallopt / malloc_trim (src/memory.rs).
+libc.workspace = true
 
 [lints]
 workspace = true

@@ -20,6 +20,8 @@ telemetry-storage.workspace = true
 telemetry-replay.workspace = true
 telemetry-acevo.workspace = true
 telemetry-server.workspace = true
+telemetry-analysis.workspace = true
+telemetry-reference.workspace = true
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "signal", "macros"] }
 clap.workspace = true
 serde.workspace = true

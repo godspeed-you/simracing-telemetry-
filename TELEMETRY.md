@@ -32,3 +32,38 @@ Additional source channels preserved in namespaced catalog, even if mapping unkn
 
 ## Alignment
 Use validated monotonic track-progress coordinates; unwrap only for confirmed closed circuits. If only travelled distance exists, label approximation, do not claim precise position alignment. Position projection onto reference polyline must consider heading, continuity, branch ambiguity, pit lane and resets. Interpolate continuous channels only within configured max gap; discrete channels use previous valid sample within TTL. Never extrapolate missing reference segments. Delta = current elapsed minus reference elapsed at same progress (negative faster). Compare only compatible car/layout by default; warn on unknown/different conditions. Multi-rate and missing data test cases required.
+
+## Derived quantities of the reference engine (SPEC-003B candidate)
+
+None of these is a measured channel; each is versioned and stored with its
+rule version, and none is presented as a verified position or time.
+
+| Quantity | Rule | Inputs | Notes |
+|---|---|---|---|
+| distance (odometer) | `odometer-1` | `motec.SPEED` (m/s, native samples) | gap-aware trapezoid; steps > 0.1 s up to 1 s are bridged and flagged as estimates; longer gaps break the run |
+| curvature on a 2 m grid | `curvature-1` | `motec.ROTY` / `motec.SPEED` (speed > 5 m/s) | 10 m smoothing; undefined cells where points are > 10 m apart |
+| anchors and matched reference progress | `anchors-1`, `align-1` | curvature grids of both recordings | "anchored" = matched curvature features; heuristic scale h = 3 m + 1 % of the distance to the nearer anchor (provisional: 3 m + 3 % since the last anchor) |
+| estimated elapsed-time delta | `align-1` | current elapsed time, reference time at matched progress | positive = current slower; time scale h / max(v_ref, 5 m/s); not a confidence interval |
+| interval classes | `laps-1` | LDX markers (unit inferred), SPEED, ROTY, FUEL, RPMS, GEAR | `consistent (unverified)` at best; `verified` reserved for independent evidence |
+| recording relations | `overlap-1` | SPEED raw bit patterns, all channels for prefixes/identical data | sample-by-sample verified |
+| events and segments | `metrics-1` | SPEED, BRAKE, THROTTLE (native samples) | brake on 5 % after >= 0.2 s below 2 %, release below 2 %, throttle 30 % / 98 % after the minimum; no crossing = unavailable |
+
+Role mapping (`roles-1`) names the MoTeC export channels and the source
+units it accepts; a channel with another unit is refused, never guessed.
+
+## Vehicle positions and track geometry (SPEC-003B CR-018, ADR-0010)
+
+Positions are a separate source capability with their own provenance and
+quality (`synthetic`, `unverified` native, `verified`). Per vehicle: map
+x/y in metres of the geometry's coordinate system, optional heading (rad,
+convention of the coordinate system), optional normalized progress,
+racing position and pit state, sample age, stale (> 1 s) and
+discontinuity flags. Missing values are explicit, never zero coordinates.
+Positions are taken only from channels named in an explicit per-source
+mapping; the only mapping today is the synthetic one (`SIM_POS_X`,
+`SIM_POS_Y`, `SIM_HEADING` in synthetic sessions). The current MoTeC
+exports contain no world-coordinate or verified track-position channel,
+so their positions are unavailable. Travelled distance and curvature
+alignment remain estimated progress, never geographic position. Native
+AC EVO coordinate semantics (axes, units, heading, vehicle ids) are
+unverified until SPEC-005.

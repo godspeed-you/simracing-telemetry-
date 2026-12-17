@@ -147,7 +147,19 @@ export function validateWidget(v: unknown): WidgetInstance {
   if (typeof config !== 'object' || config === null || Array.isArray(config)) {
     throw new LayoutError('invalid_config', 'config must be an object');
   }
-  return { id: o.id, type: o.type, version: o.version, x: o.x, y: o.y, w: o.w, h: o.h, config };
+  return migrateWidget({ id: o.id, type: o.type, version: o.version, x: o.x, y: o.y, w: o.w, h: o.h, config });
+}
+
+/**
+ * Widget-level migrations (ADR-0008 §2). The SPEC-002 `reference.delta` v1
+ * placeholder becomes v2 with default config. Other widgets are returned
+ * unchanged, so profiles without reference widgets stay byte-identical.
+ */
+export function migrateWidget(w: WidgetInstance): WidgetInstance {
+  if (w.type === 'reference.delta' && w.version === 1) {
+    return { ...w, version: 2, config: { show_speed: true, show_overlays: true } };
+  }
+  return w;
 }
 
 export function overlaps(a: Pick<WidgetInstance, 'x' | 'y' | 'w' | 'h'>, b: Pick<WidgetInstance, 'x' | 'y' | 'w' | 'h'>): boolean {

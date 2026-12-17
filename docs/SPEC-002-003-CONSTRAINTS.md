@@ -56,3 +56,25 @@ Evidence: `docs/evidence/SPEC-002.md` §5. Test names refer to
 | S6 | Each client has a replaceable frame slot (2) and a bounded reliable queue (32). A client that overflows the reliable queue is closed (4408) and must resync. Other clients keep their cadence. | `fanout_slow_client_does_not_stall_healthy_clients`; bench and soak slow client | addressed |
 | S7 | Documented in `docs/OPERATIONS.md` §5 and `docs/STORAGE.md`. | docs | addressed (documented) |
 
+
+## SPEC-003A research findings (2026-12-11)
+
+Research only; nothing is implemented. Evidence: `docs/evidence/SPEC-003A.md`.
+
+| # | Finding | Document |
+|---|---|---|
+| D2 | Exact relation model (identical-file, identical-data, prefix, partial-overlap, distinct): 38 prefix and 2 identical-data pairs, 6 families, 27 unique-driving recordings of 42. Proposed for SPEC-003B with an owner override | `docs/research/SESSION-OVERLAP.md` |
+| D5 | Confirmed: no position channel. Alignment can only use reconstructed distance and curvature anchors; accuracy is not verifiable on real data | `docs/research/REFERENCE-ALIGNMENT.md` |
+| D6 | Marker unit µs with zero offset (inferred, 38 coincidences); one beacon line at ≈ 59 km/h; 6 consistent-complete laps, 0 verified; reset (respawn) rule; layout identity not in the LD header | `docs/research/LAP-BOUNDARIES.md` |
+| D7 | `LAP_BEACON` is zero in all 42 non-empty recordings; unusable | `docs/research/LAP-BOUNDARIES.md` |
+| D8 | Integrated SPEED: trapezoid error ≤ 3 mm per 22 km at 60 Hz (synthetic); real lap distances agree within 0.115 %; SPEED scale error dominates and is bounded only to about ±2 % | `docs/research/REFERENCE-ALIGNMENT.md` |
+
+## SPEC-003B handling (candidate, 2026-12-16)
+
+| # | SPEC-003B handling | Evidence | Status |
+|---|---|---|---|
+| D2 | Relation model `overlap-1` (identical-data, prefix, partial-overlap, distinct, not-evaluated) indexed at import with sample-by-sample verification; families by union-find; owner split/merge/representative overrides (audited, reversible); statistics and layout medians use family representatives; duplicates are labelled, never merged or deleted. The SPEC-002 catalog flag (`mark_overlaps`) is unchanged for v1 clients | `index.rs`, `tests/service.rs` (`overlapping_recordings_form_a_family`); R03 real corpus: 38 prefix + 2 identical-data pairs, 6 families, 27 unique recordings, identical to the research | addressed |
+| D5 | Distance views exist only against the reference's own odometer and are labelled estimated ("anchored" = matched curvature features, not a verified position) | `docs/WIDGETS-002.md` §8 | addressed |
+| D6 | Intervals are classified (`laps-1`); "consistent (unverified)" is the best class; no PB, no lap comparison claim, marker-to-marker durations are not lap times | `intervals.rs`, formatter tests, e2e | addressed |
+| D7 | `LAP_BEACON` is read only to report "all zero (no timing evidence)"; it never defines a boundary | `intervals::facts`; R03 (all zero in the corpus) | addressed (not used for timing) |
+| D8 | Integrated distance is the versioned rule `odometer-1` (gap-aware trapezoid, bridged gaps flagged as estimates), stored with every result; comparisons carry quality, heuristic scale and rule versions; R01-R03 quantify synthetic error and real-data consistency (`docs/evidence/SPEC-003B.md`) | `odometer.rs`, R01-R03 | addressed (estimate, not a measured position) |

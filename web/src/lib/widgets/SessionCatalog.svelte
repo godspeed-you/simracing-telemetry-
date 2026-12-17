@@ -61,7 +61,7 @@
   {#if error}<p class="error" role="alert">Could not load sessions ({error}).</p>{/if}
   <ul class="sess-list">
     {#each page?.items ?? [] as s (s.id)}
-      <li class:active={s.id === current} class:empty={!s.non_empty}>
+      <li class:active={s.id === current} class:empty={!s.non_empty} data-session-id={s.id}>
         <div class="sess-main">
           <span class="sess-title">{s.car ?? 'Unknown car'}</span>
           <span class="sess-sub">{s.venue ?? 'Unknown venue'}{s.layout ? ` / ${s.layout}` : ''}</span>

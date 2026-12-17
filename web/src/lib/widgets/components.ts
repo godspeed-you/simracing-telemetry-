@@ -11,10 +11,14 @@ import SessionStatus from './SessionStatus.svelte';
 import SessionCatalog from './SessionCatalog.svelte';
 import SessionTimeline from './SessionTimeline.svelte';
 import DataQuality from './DataQuality.svelte';
-import DeltaPlaceholder from './DeltaPlaceholder.svelte';
+import ReferenceDelta from './ReferenceDelta.svelte';
+import ReferenceTrace from './ReferenceTrace.svelte';
+import ReferenceEvents from './ReferenceEvents.svelte';
+import ReferenceSelect from './ReferenceSelect.svelte';
 import Tyres from './Tyres.svelte';
 import Suspension from './Suspension.svelte';
 import GG from './GG.svelte';
+import TrackMap from './TrackMap.svelte';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const COMPONENTS: Record<string, Component<any>> = {
@@ -27,10 +31,14 @@ export const COMPONENTS: Record<string, Component<any>> = {
   'session.catalog': SessionCatalog,
   'session.timeline': SessionTimeline,
   'data.quality': DataQuality,
-  'reference.delta': DeltaPlaceholder,
+  'reference.delta': ReferenceDelta,
+  'reference.trace': ReferenceTrace,
+  'reference.events': ReferenceEvents,
+  'reference.select': ReferenceSelect,
   'wheel.tyre': Tyres,
   'wheel.suspension': Suspension,
   'plot.gg': GG,
+  'track.map': TrackMap,
 };
 
 export type WidgetProps = { inst: WidgetInstance };

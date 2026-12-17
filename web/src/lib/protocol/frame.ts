@@ -1,7 +1,10 @@
-// Protocol v1 binary frame decoder (docs/PROTOCOL-002.md §5). Mirrors the
-// strict Rust decoder: every length and index is validated before use.
+// Telemetry frame decoder (docs/PROTOCOL-002.md §5; protocol 2 frames are
+// identical with version byte 2, docs/PROTOCOL-003.md). Mirrors the strict
+// Rust decoder: every length and index is validated before use.
 
 export const PROTOCOL_VERSION = 1;
+/** Versions this dashboard negotiates, highest first. */
+export const SUPPORTED_PROTOCOLS = [2, 1] as const;
 export const MSG_FRAME = 1;
 export const HEADER_LEN = 48;
 export const BLOCK_HEADER_LEN = 12;
@@ -51,14 +54,15 @@ function u64n(dv: DataView, o: number): number {
   return Number(dv.getBigUint64(o, true));
 }
 
-/** Strict decode. `channelCount` is the number of channels in the schema. */
-export function decodeFrame(buf: ArrayBuffer, channelCount: number): Frame {
+/** Strict decode. `channelCount` is the number of channels in the schema;
+ * `version` the negotiated protocol (the version byte must match). */
+export function decodeFrame(buf: ArrayBuffer, channelCount: number, version = PROTOCOL_VERSION): Frame {
   const len = buf.byteLength;
   if (len > MAX_MESSAGE) throw new FrameError('TooLarge');
   if (len < HEADER_LEN) throw new FrameError('Short');
   const dv = new DataView(buf);
   const ver = dv.getUint8(0);
-  if (ver !== PROTOCOL_VERSION) throw new FrameError('Version');
+  if (ver !== version) throw new FrameError('Version');
   const typ = dv.getUint8(1);
   if (typ !== MSG_FRAME) throw new FrameError('Type');
   const flags = dv.getUint16(2, true);

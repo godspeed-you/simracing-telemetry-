@@ -16,19 +16,22 @@ function w(id: string, type: string, x: number, y: number, wd: number, h: number
 const pedals = { title: 'Pedals', channels: ['motec.THROTTLE', 'motec.BRAKE'] };
 
 // ---------------------------------------------------------------- Drive
-// 24 rows that fill the viewport: 8 (33 %) metrics, 3 (12.5 %) RPM,
-// 4 (17 %) pedals, 9 (37.5 %) traces. Header/footer are outside the grid.
+// 24 rows that fill the viewport. Left 8 columns: 8 rows (33 %) speed,
+// gear and delta, 3 rows RPM, 4 rows pedals; right 4 columns: the track
+// map over the same 15 rows (CR-018); 9 rows (37.5 %) traces at full
+// width. Header/footer (connection and data quality) are outside the grid.
 function driveLandscape(): Variant {
   return {
     mode: 'fit',
     rows: 24,
     widgets: [
-      w('drive-speed', 'value.numeric', 0, 0, 4, 8, { channel: 'motec.SPEED', label: 'Speed', decimals: 0 }),
-      w('drive-gear', 'gear', 4, 0, 4, 8),
-      w('drive-delta', 'reference.delta', 8, 0, 4, 8),
-      w('drive-rpm', 'rpm', 0, 8, 12, 3),
-      w('drive-throttle', 'input.bar', 0, 11, 6, 4, { channel: 'motec.THROTTLE', label: 'Throttle', tone: 'throttle' }),
-      w('drive-brake', 'input.bar', 6, 11, 6, 4, { channel: 'motec.BRAKE', label: 'Brake', tone: 'brake' }),
+      w('drive-speed', 'value.numeric', 0, 0, 3, 8, { channel: 'motec.SPEED', label: 'Speed', decimals: 0 }),
+      w('drive-gear', 'gear', 3, 0, 2, 8),
+      w('drive-delta', 'reference.delta', 5, 0, 3, 8),
+      w('drive-map', 'track.map', 8, 0, 4, 15),
+      w('drive-rpm', 'rpm', 0, 8, 8, 3),
+      w('drive-throttle', 'input.bar', 0, 11, 4, 4, { channel: 'motec.THROTTLE', label: 'Throttle', tone: 'throttle' }),
+      w('drive-brake', 'input.bar', 4, 11, 4, 4, { channel: 'motec.BRAKE', label: 'Brake', tone: 'brake' }),
       w('drive-trace', 'plot.timeseries', 0, 15, 12, 9, { ...pedals, window_s: 10 }),
     ],
   };
@@ -37,16 +40,17 @@ function driveLandscape(): Variant {
 function drivePortrait(): Variant {
   return {
     mode: 'scroll',
-    rows: 33,
+    rows: 42,
     widgets: [
       w('drive-speed', 'value.numeric', 0, 0, 6, 7, { channel: 'motec.SPEED', label: 'Speed', decimals: 0 }),
       w('drive-gear', 'gear', 6, 0, 6, 7),
       w('drive-rpm', 'rpm', 0, 7, 12, 3),
       w('drive-throttle', 'input.bar', 0, 10, 6, 4, { channel: 'motec.THROTTLE', label: 'Throttle', tone: 'throttle' }),
       w('drive-brake', 'input.bar', 6, 10, 6, 4, { channel: 'motec.BRAKE', label: 'Brake', tone: 'brake' }),
-      w('drive-trace', 'plot.timeseries', 0, 14, 12, 10, { ...pedals, window_s: 10 }),
-      w('drive-delta', 'reference.delta', 0, 24, 12, 4),
-      w('drive-status', 'session.status', 0, 28, 12, 5),
+      w('drive-delta', 'reference.delta', 0, 14, 12, 4),
+      w('drive-map', 'track.map', 0, 18, 12, 9),
+      w('drive-trace', 'plot.timeseries', 0, 27, 12, 10, { ...pedals, window_s: 10 }),
+      w('drive-status', 'session.status', 0, 37, 12, 5),
     ],
   };
 }
@@ -119,6 +123,58 @@ function analysisCompact(): Variant {
   };
 }
 
+// -------------------------------------------------------------- Compare
+// Reference workspace (ADR-0008 §2): selection and interval evidence in the
+// collapsible sidebar, delta and traces against reference distance, the
+// offline event table. Editable like every preset.
+function compareWide(): Variant {
+  return {
+    mode: 'fit',
+    rows: 32,
+    sidebar: 4,
+    widgets: [
+      w('cmp-select', 'reference.select', 0, 0, 4, 32),
+      w('cmp-delta', 'reference.delta', 4, 0, 3, 7),
+      w('cmp-timeline', 'session.timeline', 7, 0, 5, 4),
+      w('cmp-speed', 'value.numeric', 7, 4, 5, 3, { channel: 'motec.SPEED', label: 'Speed', decimals: 0 }),
+      w('cmp-trace-delta', 'reference.trace', 4, 7, 8, 8, { metric: 'delta' }),
+      w('cmp-trace-speed', 'reference.trace', 4, 15, 8, 7, { metric: 'speed', lookahead_m: 200 }),
+      w('cmp-events', 'reference.events', 4, 22, 8, 10),
+    ],
+  };
+}
+
+function compareCompact(): Variant {
+  return {
+    mode: 'scroll',
+    rows: 40,
+    sidebar: 4,
+    widgets: [
+      w('cmp-select', 'reference.select', 0, 0, 4, 40),
+      w('cmp-delta', 'reference.delta', 4, 0, 4, 7),
+      w('cmp-timeline', 'session.timeline', 8, 0, 4, 7),
+      w('cmp-trace-delta', 'reference.trace', 4, 7, 8, 9, { metric: 'delta' }),
+      w('cmp-trace-speed', 'reference.trace', 4, 16, 8, 9, { metric: 'speed', lookahead_m: 200 }),
+      w('cmp-events', 'reference.events', 4, 25, 8, 15),
+    ],
+  };
+}
+
+function comparePortrait(): Variant {
+  return {
+    mode: 'scroll',
+    rows: 60,
+    widgets: [
+      w('cmp-delta', 'reference.delta', 0, 0, 12, 6),
+      w('cmp-timeline', 'session.timeline', 0, 6, 12, 4),
+      w('cmp-trace-delta', 'reference.trace', 0, 10, 12, 9, { metric: 'delta' }),
+      w('cmp-trace-speed', 'reference.trace', 0, 19, 12, 9, { metric: 'speed' }),
+      w('cmp-events', 'reference.events', 0, 28, 12, 14),
+      w('cmp-select', 'reference.select', 0, 42, 12, 18),
+    ],
+  };
+}
+
 function preset(id: string, name: string, variants: Profile['variants']): Profile {
   return { schema: LAYOUT_SCHEMA, id, name, origin: id, builtin: true, variants, updated: 0 };
 }
@@ -128,6 +184,7 @@ export function presets(): Profile[] {
     preset('preset-drive', 'Drive', { compact: driveLandscape(), wide: driveLandscape(), portrait: drivePortrait() }),
     preset('preset-engineer', 'Engineer', { compact: engineerCompact(), wide: engineerWide() }),
     preset('preset-analysis', 'Analysis', { compact: analysisCompact(), wide: analysisWide() }),
+    preset('preset-compare', 'Compare', { compact: compareCompact(), wide: compareWide(), portrait: comparePortrait() }),
   ];
 }
 

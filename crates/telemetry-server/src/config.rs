@@ -51,6 +51,35 @@ pub struct ServeConfig {
     /// A test hook that bounds kernel buffering (not on the CLI).
     #[doc(hidden)]
     pub socket_send_buffer: Option<usize>,
+    /// Pairing mode (ADR-0009); `None`: PINs for loopback and private LAN
+    /// binds, high-entropy codes for wildcard and non-private binds.
+    pub pairing: Option<crate::auth::PairingMode>,
+    /// How long a set of PINs is valid (1..=30 min).
+    pub pairing_window: Duration,
+    /// PIN mode: a loopback admin listener for local rearming, announced in
+    /// `<store>/serve-admin.json` (owner-only file).
+    pub local_admin: bool,
+    /// Total vehicles of the synthetic test field on synthetic sessions with
+    /// synthetic geometry (development and benchmarks; 0 = off, max 60).
+    pub synthetic_field: usize,
+}
+
+/// The pairing mode in effect for `cfg` (ADR-0009 §1).
+pub fn pairing_mode(cfg: &ServeConfig) -> crate::auth::PairingMode {
+    use crate::auth::PairingMode;
+    cfg.pairing.unwrap_or(if pin_allowed(cfg) {
+        PairingMode::Pin
+    } else {
+        PairingMode::Code
+    })
+}
+
+/// PINs are for loopback and private LAN binds only.
+fn pin_allowed(cfg: &ServeConfig) -> bool {
+    matches!(
+        classify(cfg.bind.ip()),
+        AddrClass::Loopback | AddrClass::Private
+    )
 }
 
 impl ServeConfig {
@@ -73,6 +102,10 @@ impl ServeConfig {
             initial_speed: 1.0,
             write_timeout: Duration::from_secs(5),
             socket_send_buffer: None,
+            pairing: None,
+            pairing_window: crate::auth::PIN_WINDOW_DEFAULT,
+            local_admin: true,
+            synthetic_field: 0,
         }
     }
 }
@@ -94,6 +127,8 @@ pub enum ConfigError {
     Limit(&'static str),
     BadSpeed,
     AutoplayWithoutSession,
+    /// `--pairing pin` on a wildcard or non-private bind.
+    PinNeedsPrivateBind,
 }
 
 impl std::fmt::Display for ConfigError {
@@ -139,6 +174,10 @@ impl std::fmt::Display for ConfigError {
             ConfigError::Limit(what) => write!(f, "{what} is out of range"),
             ConfigError::BadSpeed => f.write_str("--speed must be one of 0.25, 0.5, 1, 2, 5, 10"),
             ConfigError::AutoplayWithoutSession => f.write_str("--autoplay requires --session"),
+            ConfigError::PinNeedsPrivateBind => f.write_str(
+                "four-digit PIN pairing is only for loopback and private LAN addresses; \
+                 wildcard and non-private binds need --pairing code (high-entropy codes)",
+            ),
         }
     }
 }
@@ -340,6 +379,15 @@ pub fn validate(cfg: &ServeConfig) -> Result<(), ConfigError> {
     }
     if cfg.autoplay && cfg.initial_session.is_none() {
         return Err(ConfigError::AutoplayWithoutSession);
+    }
+    if cfg.pairing == Some(crate::auth::PairingMode::Pin) && !pin_allowed(cfg) {
+        return Err(ConfigError::PinNeedsPrivateBind);
+    }
+    if cfg.synthetic_field > telemetry_track::position::MAX_VEHICLES {
+        return Err(ConfigError::Limit("--synthetic-field (0..=60)"));
+    }
+    if !(Duration::from_secs(60)..=Duration::from_secs(30 * 60)).contains(&cfg.pairing_window) {
+        return Err(ConfigError::Limit("--pairing-window (1..=30 minutes)"));
     }
     Ok(())
 }

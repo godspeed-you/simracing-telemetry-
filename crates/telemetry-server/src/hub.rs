@@ -9,6 +9,8 @@
 
 use crate::auth::{Auth, Role, TokenHash};
 use crate::catalog::{Catalog, CatalogError, CatalogItem, ChannelInfo, channel_info};
+use crate::cmpworker::{CmpWorker, Publisher};
+use crate::comparison::{CmpFrame, CmpState, Prepared, ticket};
 use crate::config::SPEEDS;
 use crate::protocol::{
     FrameBlock, HubFrame, K_PER_FRAME, Text, V_INVALID, V_STALE, V_VALID, WireSample, decimate,
@@ -86,6 +88,9 @@ impl ChanAcc {
 #[derive(Debug)]
 pub struct ClientSlot {
     frames: Mutex<VecDeque<Arc<HubFrame>>>,
+    cmp_frames: Mutex<VecDeque<Arc<CmpFrame>>>,
+    /// Newest position frame (encoded); replaced, never queued (ADR-0010).
+    pos: Mutex<Option<Arc<Vec<u8>>>>,
     pub notify: Notify,
     pub replaced: AtomicU64,
     pub sent_frames: AtomicU64,
@@ -98,6 +103,8 @@ impl ClientSlot {
     fn new() -> Self {
         ClientSlot {
             frames: Mutex::new(VecDeque::with_capacity(FRAME_SLOT)),
+            cmp_frames: Mutex::new(VecDeque::with_capacity(FRAME_SLOT)),
+            pos: Mutex::new(None),
             notify: Notify::new(),
             replaced: AtomicU64::new(0),
             sent_frames: AtomicU64::new(0),
@@ -130,6 +137,58 @@ impl ClientSlot {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.clear_cmp();
+        self.clear_pos();
+    }
+
+    fn clear_cmp(&self) {
+        self.cmp_frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    pub fn pop_cmp_frame(&self) -> Option<Arc<CmpFrame>> {
+        self.cmp_frames
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+    }
+
+    /// Comparison frames have their own replaceable slot, so they never
+    /// displace telemetry frames.
+    fn push_cmp_frame(&self, f: Arc<CmpFrame>) {
+        {
+            let mut q = self.cmp_frames.lock().unwrap_or_else(|e| e.into_inner());
+            if q.len() >= FRAME_SLOT {
+                q.pop_front();
+                self.replaced.fetch_add(1, Ordering::Relaxed);
+            }
+            q.push_back(f);
+        }
+        self.notify.notify_one();
+    }
+
+    pub fn pop_pos(&self) -> Option<Arc<Vec<u8>>> {
+        self.pos.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// One position frame per client: a newer one replaces an unsent one.
+    fn push_pos(&self, f: Arc<Vec<u8>>) {
+        if self
+            .pos
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(f)
+            .is_some()
+        {
+            self.replaced.fetch_add(1, Ordering::Relaxed);
+        }
+        self.notify.notify_one();
+    }
+
+    fn clear_pos(&self) {
+        self.pos.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
     pub fn kill(&self, code: u16) {
@@ -143,6 +202,13 @@ impl ClientSlot {
 struct ClientEntry {
     rate_idx: usize,
     role: Role,
+    /// Negotiated protocol (1 or 2).
+    protocol: u8,
+    /// v2 clients that opted in to the comparison stream.
+    comparison: bool,
+    /// v2 clients that opted in to positions: rate index into
+    /// `track::POS_RATES_HZ`.
+    positions: Option<usize>,
     session: Option<TokenHash>,
     requested: Option<Vec<String>>,
     subscribed: Arc<Vec<bool>>,
@@ -157,6 +223,7 @@ struct ClientEntry {
 pub struct ClientHandle {
     pub id: u64,
     pub rate_hz: u16,
+    pub protocol: u8,
     pub slot: Arc<ClientSlot>,
     pub rx: mpsc::Receiver<Text>,
 }
@@ -204,12 +271,26 @@ struct Inner {
     last_frame: Option<Instant>,
     rate_window: Vec<(u64, i64, i64)>,
     observed_hz: Vec<f32>,
+    /// Shared comparison (ADR-0007); rebuilt on every epoch change.
+    /// Incremented whenever a session is loaded or unloaded: a
+    /// preparation is valid only for the load it was made for.
+    /// Track map inputs of the loaded session (ADR-0010).
+    track: Arc<crate::track::TrackPrepared>,
+    track_cont: [telemetry_track::source::Continuity; 2],
+    track_seq: [u64; 2],
+    /// The next frame of each rate starts a new stream (epoch, session or
+    /// geometry change).
+    track_reset: [bool; 2],
+    load_seq: u64,
+    cmp: CmpState,
 }
 
 /// Counters for `/api/v1/diagnostics` (all bounded).
 #[derive(Debug, Default)]
 pub struct HubStats {
     pub samples_in: AtomicU64,
+    /// Position frames produced (all rates).
+    pub position_frames: AtomicU64,
     pub frames: [AtomicU64; 2],
     pub decimated_blocks: AtomicU64,
     pub slow_disconnects: AtomicU64,
@@ -233,11 +314,19 @@ pub struct HubLimits {
     pub max_session_samples: u64,
     /// Longest a single WebSocket write may block (see `ws::send`).
     pub write_timeout: std::time::Duration,
+    /// Total synthetic vehicles on synthetic sessions (`--synthetic-field`).
+    pub synthetic_field: usize,
 }
 
 pub struct Hub {
     inner: Mutex<Inner>,
     control: tokio::sync::Mutex<()>,
+    /// Comparison rebuilds off the lock (ADR-0007 amendment 1).
+    pub cmpw: Arc<CmpWorker>,
+    /// Number of the newest comparison preparation request.
+    reload_seq: AtomicU64,
+    /// One preparation at a time.
+    reload_gate: tokio::sync::Mutex<()>,
     pub stats: HubStats,
     pub limits: HubLimits,
     start: Instant,
@@ -252,6 +341,18 @@ impl std::fmt::Debug for Hub {
 }
 
 pub const RATE_HZ: [u16; 2] = [60, 30];
+
+/// Position stream opt-in of a `subscribe` message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PosOptin {
+    pub on: bool,
+    pub hz: u16,
+}
+
+/// Index into `track::POS_RATES_HZ`.
+pub fn pos_rate_index(hz: u16) -> Option<usize> {
+    crate::track::POS_RATES_HZ.iter().position(|&r| r == hz)
+}
 
 pub fn rate_index(hz: u16) -> Option<usize> {
     RATE_HZ.iter().position(|&r| r == hz)
@@ -386,9 +487,22 @@ fn valid_command_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+impl Publisher for Hub {
+    fn publish(&self, t: u64, built: CmpState) -> (bool, u64) {
+        let mut i = self.lock();
+        let held = Instant::now();
+        if ticket(i.cmp.generation, i.cmp.epoch) != t || !i.cmp.complete(built) {
+            return (false, held.elapsed().as_micros() as u64);
+        }
+        let texts = self.cmp_resync_texts(&i);
+        self.broadcast_cmp(&mut i, texts);
+        (true, held.elapsed().as_micros() as u64)
+    }
+}
+
 impl Hub {
     pub fn new(catalog: Arc<Catalog>, auth: Arc<Auth>, limits: HubLimits) -> Arc<Hub> {
-        Arc::new(Hub {
+        let hub = Arc::new(Hub {
             inner: Mutex::new(Inner {
                 lifecycle: Lifecycle::Idle,
                 paused: false,
@@ -409,14 +523,25 @@ impl Hub {
                 last_frame: None,
                 rate_window: Vec::new(),
                 observed_hz: Vec::new(),
+                cmp: CmpState::default(),
+                track: Arc::new(crate::track::TrackPrepared::inactive()),
+                track_cont: Default::default(),
+                track_seq: [0, 0],
+                track_reset: [true, true],
+                load_seq: 0,
             }),
             control: tokio::sync::Mutex::new(()),
+            cmpw: Arc::new(CmpWorker::default()),
+            reload_seq: AtomicU64::new(0),
+            reload_gate: tokio::sync::Mutex::new(()),
             stats: HubStats::default(),
             limits,
             start: Instant::now(),
             catalog,
             auth,
-        })
+        });
+        hub.cmpw.start(Arc::downgrade(&hub));
+        hub
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -584,6 +709,116 @@ impl Hub {
         }
     }
 
+    /// Comparison messages to every opted-in v2 client, in order.
+    fn broadcast_cmp(&self, i: &mut Inner, texts: Vec<Text>) {
+        if texts.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = i.clients.keys().copied().collect();
+        for id in ids {
+            if let Some(mut c) = i.clients.remove(&id) {
+                if c.comparison {
+                    for t in &texts {
+                        self.send(&mut c, t.clone());
+                    }
+                }
+                i.clients.insert(id, c);
+            }
+        }
+    }
+
+    fn cmp_resync_texts(&self, i: &Inner) -> Vec<Text> {
+        let sid = i.session.as_ref().map(|s| s.id.as_str().to_string());
+        let mut v = vec![i.cmp.state_text(sid.as_deref())];
+        v.extend(i.cmp.snapshot_texts());
+        v
+    }
+
+    /// The comparison follows a new epoch: the prefix rebuild runs on the
+    /// comparison worker; clients get the `preparing` state now and state
+    /// plus snapshots when the rebuild is published (before any frame of
+    /// the new epoch).
+    fn cmp_resync(&self, i: &mut Inner) {
+        if i.cmp.epoch != i.epoch {
+            let (e, p) = (i.epoch, i.position_ns);
+            let job = i.cmp.begin(e, p);
+            self.cmpw.set_latest(ticket(i.cmp.generation, i.cmp.epoch));
+            if let Some(j) = job {
+                self.cmpw.submit(j);
+            }
+        }
+        let t = self.cmp_resync_texts(i);
+        self.broadcast_cmp(i, t);
+    }
+
+    /// Install a freshly prepared comparison (selection or session change)
+    /// if `request` is still the newest preparation request and the
+    /// session load it was prepared for is still current. Returns whether
+    /// it was installed.
+    pub fn install_comparison(&self, p: Prepared, request: u64, load_seq: u64) -> bool {
+        let mut i = self.lock();
+        if self.reload_seq.load(Ordering::SeqCst) != request || i.load_seq != load_seq {
+            return false; // superseded by a newer request or another load
+        }
+        let current = i.session.as_ref().map(|s| s.id.as_str().to_string());
+        if p.session_id.is_some() && p.session_id != current {
+            return false;
+        }
+        for c in i.clients.values() {
+            c.slot.clear_cmp();
+        }
+        let (e, pos) = (i.epoch, i.position_ns);
+        let job = i.cmp.install(Arc::new(p), e, pos);
+        self.cmpw.set_latest(ticket(i.cmp.generation, i.cmp.epoch));
+        if let Some(j) = job {
+            self.cmpw.submit(j);
+        }
+        let t = self.cmp_resync_texts(&i);
+        self.broadcast_cmp(&mut i, t);
+        true
+    }
+
+    /// Start a preparation request: its number and the current load.
+    #[doc(hidden)]
+    pub fn begin_reload(&self) -> (u64, u64, Option<Arc<Session>>) {
+        let request = self.reload_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let i = self.lock();
+        (
+            request,
+            i.load_seq,
+            i.session.as_ref().map(|s| s.session.clone()),
+        )
+    }
+
+    /// Prepare (blocking worker, one at a time) and install the comparison
+    /// for the loaded session and the stored selection. A request
+    /// superseded while it waits is skipped; a result superseded while it
+    /// was prepared is dropped (ADR-0007 amendment 1).
+    pub async fn reload_comparison(self: &Arc<Self>) {
+        let request = self.reload_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _gate = self.reload_gate.lock().await;
+        if self.reload_seq.load(Ordering::SeqCst) != request {
+            return; // a newer request follows and will prepare
+        }
+        let (load_seq, session) = {
+            let i = self.lock();
+            (i.load_seq, i.session.as_ref().map(|s| s.session.clone()))
+        };
+        let root = self.catalog.root().to_path_buf();
+        let hub = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            let p = crate::comparison::prepare(&root, session.as_deref());
+            hub.install_comparison(p, request, load_seq);
+        })
+        .await;
+    }
+
+    pub fn comparison_state(&self) -> serde_json::Value {
+        let i = self.lock();
+        let sid = i.session.as_ref().map(|s| s.id.as_str().to_string());
+        serde_json::from_str(&i.cmp.state_text(sid.as_deref())).unwrap_or_default()
+    }
+
     /// Recompute subscriptions and send schema + snapshot to every client.
     fn broadcast_schema(&self, i: &mut Inner, with_schema: bool) {
         let ids: Vec<u64> = i.clients.keys().copied().collect();
@@ -600,13 +835,20 @@ impl Hub {
             if let Some(t) = self.snapshot_text(i, &c) {
                 self.send(&mut c, t);
             }
+            if let Some(r) = c.positions {
+                let t = i.track.state_text(i.epoch, crate::track::POS_RATES_HZ[r]);
+                self.send(&mut c, t);
+            }
             i.clients.insert(id, c);
         }
+        i.track_reset = [true, true];
+        self.cmp_resync(i);
     }
 
     /// Discontinuity: new epoch, no old samples may leak.
     fn bump_epoch(&self, i: &mut Inner) {
         i.epoch = i.epoch.wrapping_add(1);
+        i.track_reset = [true, true];
         for acc in i.acc.iter_mut() {
             for a in acc.iter_mut() {
                 *a = ChanAcc::default();
@@ -624,6 +866,7 @@ impl Hub {
 
     /// Register a WebSocket client. `welcome` is queued first, then state,
     /// schema and snapshot, atomically with respect to hub broadcasts.
+    #[allow(clippy::too_many_arguments)]
     pub fn register(
         &self,
         rate_hz: u16,
@@ -631,8 +874,15 @@ impl Hub {
         session: Option<TokenHash>,
         requested: Option<Vec<String>>,
         welcome: Text,
+        protocol: u8,
+        comparison: bool,
+        positions: Option<u16>,
     ) -> Result<ClientHandle, &'static str> {
         let rate_idx = rate_index(rate_hz).ok_or("bad_rate")?;
+        let pos_idx = match positions {
+            Some(hz) if protocol >= 2 => Some(pos_rate_index(hz).ok_or("bad_positions_rate")?),
+            _ => None,
+        };
         let mut i = self.lock();
         let live = i.clients.values().filter(|c| !c.dead).count();
         if live >= self.limits.max_clients {
@@ -647,6 +897,9 @@ impl Hub {
         let mut c = ClientEntry {
             rate_idx,
             role,
+            protocol,
+            comparison: comparison && protocol >= 2,
+            positions: pos_idx,
             session,
             requested,
             subscribed,
@@ -666,11 +919,25 @@ impl Hub {
             if let Some(t) = self.snapshot_text(&i, &c) {
                 self.send(&mut c, t);
             }
+            if c.comparison {
+                for t in self.cmp_resync_texts(&i) {
+                    self.send(&mut c, t);
+                }
+            }
+            if let Some(r) = c.positions {
+                let t = i.track.state_text(i.epoch, crate::track::POS_RATES_HZ[r]);
+                self.send(&mut c, t);
+            }
             i.clients.insert(id, c);
+            // the new client's first position frame starts its stream
+            if let Some(r) = pos_idx {
+                i.track_reset[r] = true;
+            }
         }
         Ok(ClientHandle {
             id,
             rate_hz,
+            protocol,
             slot,
             rx,
         })
@@ -681,7 +948,16 @@ impl Hub {
         id: u64,
         requested: Option<Vec<String>>,
         rate_hz: Option<u16>,
+        comparison: Option<bool>,
+        positions: Option<PosOptin>,
     ) -> Result<(), &'static str> {
+        let pos_idx = match positions {
+            Some(PosOptin { on: true, hz }) => {
+                Some(Some(pos_rate_index(hz).ok_or("bad_positions_rate")?))
+            }
+            Some(PosOptin { on: false, .. }) => Some(None),
+            None => None,
+        };
         let rate_idx = match rate_hz {
             Some(r) => Some(rate_index(r).ok_or("bad_rate")?),
             None => None,
@@ -701,6 +977,32 @@ impl Hub {
         }
         if let Some(t) = self.snapshot_text(&i, &c) {
             self.send(&mut c, t);
+        }
+        if let Some(on) = comparison {
+            let on = on && c.protocol >= 2;
+            if on && !c.comparison {
+                for t in self.cmp_resync_texts(&i) {
+                    self.send(&mut c, t);
+                }
+            }
+            if !on {
+                c.slot.clear_cmp();
+            }
+            c.comparison = on;
+        }
+        if let Some(p) = pos_idx {
+            let p = p.filter(|_| c.protocol >= 2);
+            if let Some(r) = p
+                && c.positions != Some(r)
+            {
+                let t = i.track.state_text(i.epoch, crate::track::POS_RATES_HZ[r]);
+                self.send(&mut c, t);
+                i.track_reset[r] = true;
+            }
+            if p.is_none() {
+                c.slot.clear_pos();
+            }
+            c.positions = p;
         }
         i.clients.insert(id, c);
         Ok(())
@@ -802,11 +1104,107 @@ impl Hub {
                     c.slot.push_frame(frame.clone());
                 }
             }
+            let pos = i.position_ns;
+            if let Some(cf) = i.cmp.flush(r, pos) {
+                let cf = Arc::new(cf);
+                for c in i.clients.values() {
+                    if !c.dead && c.comparison && c.rate_idx == r {
+                        c.slot.push_cmp_frame(cf.clone());
+                    }
+                }
+            }
             i.last_frame = Some(Instant::now());
         }
+        self.tick_positions(&mut i, n);
         if n.is_multiple_of(60) {
             self.heartbeat(&mut i, now_us);
         }
+    }
+
+    /// Position frames (ADR-0010): 20 Hz on every 3rd and 10 Hz on every
+    /// 6th 60 Hz tick, computed once per rate from the replay position and
+    /// pushed into each opted-in client's one-frame slot.
+    fn tick_positions(&self, i: &mut Inner, n: u64) {
+        if !i.track.available()
+            || matches!(
+                i.lifecycle,
+                Lifecycle::Idle | Lifecycle::Loading | Lifecycle::Error
+            )
+        {
+            return;
+        }
+        for (r, every) in [(0usize, 3u64), (1, 6)] {
+            if !n.is_multiple_of(every)
+                || !i
+                    .clients
+                    .values()
+                    .any(|c| !c.dead && c.positions == Some(r))
+            {
+                continue;
+            }
+            let reset = std::mem::replace(&mut i.track_reset[r], false);
+            i.track_seq[r] += 1;
+            let (epoch, pos, seq) = (i.epoch, i.position_ns, i.track_seq[r]);
+            let track = i.track.clone();
+            let Some(f) = track.frame(epoch, pos, seq, &mut i.track_cont[r], reset) else {
+                continue;
+            };
+            let mut b = Vec::with_capacity(telemetry_track::position::MAX_POS_FRAME);
+            telemetry_track::position::encode(&f, &mut b);
+            let b = Arc::new(b);
+            self.stats.position_frames.fetch_add(1, Ordering::Relaxed);
+            for c in i.clients.values() {
+                if !c.dead && c.positions == Some(r) {
+                    c.slot.push_pos(b.clone());
+                }
+            }
+        }
+    }
+
+    /// Prepare the track map for the loaded session (blocking worker) and
+    /// tell opted-in clients. Dropped if another session was loaded
+    /// meanwhile.
+    pub async fn reload_track(self: &Arc<Self>) {
+        let (load_seq, session) = {
+            let i = self.lock();
+            (i.load_seq, i.session.as_ref().map(|s| s.session.clone()))
+        };
+        let root = self.catalog.root().to_path_buf();
+        let field = self.limits.synthetic_field;
+        let Ok(p) = tokio::task::spawn_blocking(move || {
+            crate::track::prepare(&root, session.as_ref(), field)
+        })
+        .await
+        else {
+            return;
+        };
+        let mut i = self.lock();
+        if i.load_seq != load_seq {
+            return;
+        }
+        i.track = Arc::new(p);
+        i.track_reset = [true, true];
+        i.track_cont = Default::default();
+        for c in i.clients.values() {
+            c.slot.clear_pos();
+        }
+        let ids: Vec<u64> = i.clients.keys().copied().collect();
+        for id in ids {
+            let Some(mut c) = i.clients.remove(&id) else {
+                continue;
+            };
+            if let Some(r) = c.positions {
+                let t = i.track.state_text(i.epoch, crate::track::POS_RATES_HZ[r]);
+                self.send(&mut c, t);
+            }
+            i.clients.insert(id, c);
+        }
+    }
+
+    /// The current geometry, if `id` is it (served to browsers).
+    pub fn track_geometry(&self, id: &str) -> Option<Arc<crate::track::GeometryEntry>> {
+        let i = self.lock();
+        i.track.geometry.as_ref().filter(|g| g.id == id).cloned()
     }
 
     fn heartbeat(&self, i: &mut Inner, now_us: u64) {
@@ -859,6 +1257,7 @@ impl Hub {
                     .samples_in
                     .fetch_add(v.len() as u64, Ordering::Relaxed);
                 let nch = i.acc[0].len();
+                let t_max = v.iter().map(|s| s.t_ns).max();
                 for s in &v {
                     let ch = s.channel as usize;
                     if ch >= nch {
@@ -881,6 +1280,12 @@ impl Hub {
                         *win = (0, i64::MIN, i64::MIN);
                         i.observed_hz[ch] = hz as f32;
                     }
+                }
+                if let Some(t) = t_max
+                    && i.cmp.epoch == i.epoch
+                {
+                    let texts = i.cmp.advance(t);
+                    self.broadcast_cmp(&mut i, texts);
                 }
             }
             SourceEvent::Gap {
@@ -946,6 +1351,8 @@ impl Hub {
                 match reason {
                     EndReason::Completed => {
                         i.lifecycle = Lifecycle::Ended;
+                        let texts = i.cmp.finish();
+                        self.broadcast_cmp(&mut i, texts);
                     }
                     EndReason::Cancelled => {
                         i.lifecycle = Lifecycle::Ready;
@@ -1230,6 +1637,10 @@ impl Hub {
             return self.reject(cmd, Reject::Invalid);
         };
         let r = self.select(id).await;
+        if r.is_ok() {
+            self.reload_track().await;
+            self.reload_comparison().await;
+        }
         match r {
             Ok(()) => self.ok(cmd, "applied"),
             Err(r) => self.reject(cmd, r),
@@ -1254,7 +1665,9 @@ impl Hub {
         {
             let mut i = self.lock();
             i.generation += 1;
+            i.load_seq += 1;
             i.session = None;
+            i.track = Arc::new(crate::track::TrackPrepared::inactive());
             i.lifecycle = Lifecycle::Loading;
             i.error = None;
             i.position_ns = 0;
@@ -1292,12 +1705,21 @@ impl Hub {
                 return Err(Reject::NotReady);
             }
         };
-        let infos: Vec<ChannelInfo> = session.meta.channels.iter().map(channel_info).collect();
+        let mut infos: Vec<ChannelInfo> = session.meta.channels.iter().map(channel_info).collect();
+        crate::catalog::enrich(&mut infos, &session);
         let channels_json = serde_json::to_string(&infos).unwrap_or_else(|_| "[]".into());
         let by_id = infos.iter().map(|c| (c.id.clone(), c.index)).collect();
         let n = infos.len();
         let mut i = self.lock();
         i.generation += 1;
+        // The previous session's comparison inputs must not be replayed
+        // against the new session; the new ones are prepared after loading.
+        let g = i.cmp.generation;
+        i.cmp = CmpState::default();
+        i.cmp.generation = g.wrapping_add(1);
+        i.load_seq += 1;
+        // a rebuild for the previous session is obsolete now
+        self.cmpw.set_latest(ticket(i.cmp.generation, i.cmp.epoch));
         i.session = Some(LoadedSession {
             id,
             session: Arc::new(session),
@@ -1414,6 +1836,8 @@ impl Hub {
         self.select(sid)
             .await
             .map_err(|r| format!("cannot select {id}: {}", r.code()))?;
+        self.reload_track().await;
+        self.reload_comparison().await;
         if autoplay {
             self.start_replay(0)
                 .await
@@ -1425,6 +1849,9 @@ impl Hub {
     /// Stop the source and close every client. Returns whether the replay
     /// stopped within the bound.
     pub async fn shutdown(&self) -> bool {
+        // cancel a running rebuild (next 2 s chunk) and stop the worker
+        let w = self.cmpw.clone();
+        let _ = tokio::task::spawn_blocking(move || w.shutdown()).await;
         let stopped = self.stop_current().await;
         let i = self.lock();
         for c in i.clients.values() {
@@ -1502,6 +1929,22 @@ impl Hub {
             "pairing_failures": self.auth.pairing_failures.load(Ordering::Relaxed),
             "auth_sessions": self.auth.session_count(),
             "last_frame_age_ms": i.last_frame.map(|t| t.elapsed().as_millis() as u64),
+            "comparison": {
+                "status": i.cmp.status(),
+                "generation": i.cmp.generation,
+                "epoch": i.cmp.epoch,
+                "stats": i.cmp.stats,
+                "worker": self.cmpw.stats(),
+            },
+            "track": {
+                "status": i.track.status,
+                "geometry": i.track.geometry.as_ref().map(|g| g.id.clone()),
+                "source": i.track.source.as_ref().map(|s| s.map.name),
+                "opponents": i.track.opponents,
+                "position_frames": st.position_frames.load(Ordering::Relaxed),
+                "position_clients": i.clients.values().filter(|c| !c.dead && c.positions.is_some()).count(),
+            },
+            "allocator": crate::memory::config(),
             "process": process,
         })
     }

@@ -12,3 +12,61 @@ Tablet: actual browser/OS/model and CSS viewport recorded; test landscape Drive,
 - N04: paired game performance evidence; no silent data loss; target deviation explicitly accepted by owner.
 - N05: unattended user startup, shutdown, restart, config and LAN security verified. Service optional; if shipped, session/IPC/install/uninstall tested.
 - N06: release binary, reproducible build instructions, checksums, license/dependency inventory, operating guide, final acceptance record. Owner approves release.
+
+## Planned recordings for reference and dynamics validation (owner decision 6, SPEC-003B)
+
+Added after SPEC-003B; a plan, not a gate. The SPEC-003A corpus is one
+car family on one layout without independent timing or position, so these
+recordings are planned for the rig sessions:
+
+- **Closed circuits:** at least two circuits other than the Nordschleife
+  Touristenfahrten layout (one short, one with long constant-radius arcs),
+  several complete laps each, plus out/in laps and a session with a reset.
+- **Vehicles:** at least three cars of different classes on the same
+  circuit, so car identity, compatibility refusal and per-car references
+  can be checked.
+- **Controlled manoeuvres** (TELEMETRY-SEMANTICS §8): stationary, pit
+  limiter, full steering lock both ways, known gear changes, sustained
+  one-direction corners, kerb strike on one wheel, explicit ABS/TC state
+  changes.
+- **Independent references:** in-game lap timing and, where the native
+  ABI provides it, world position, recorded in the same session as the
+  MoTeC export, so that interval classes can become `verified` and
+  alignment error can be measured against position (SPEC-003 R03
+  consistency targets do not replace this).
+- **Synchronized capture:** native raw recording (`simtel raw-record`)
+  and the MoTeC export of the same runs, for unit/sign verification.
+
+## Native positions and track map (from SPEC-003B CR-018, 2026-12-17)
+
+The v0.0.3 track map (ADR-0010, `docs/TRACK-MAP.md`) works on synthetic
+geometry and positions only and reports real MoTeC recordings as
+unavailable. A native position provider may be enabled only after these
+are investigated and validated on the owner's installed game version (the
+field names are investigation targets from unofficial sources, not
+compatibility guarantees):
+
+- availability and semantics of `car_coordinates` and `npos`;
+- player, opponent and focused-vehicle identification; active vehicle
+  count;
+- coordinate axes, orientation, units and scale; heading representation;
+- native track and layout identity (Touristenfahrten vs closed-circuit
+  Nordschleife, GP, combined);
+- position update frequency, freshness and consistency between vehicles;
+- respawns, teleportation, reverse driving, pit lane, paused sessions,
+  replays;
+- tourist-layout timing and geometry and closed-circuit layouts.
+
+Automatic geometry learning (provider interface prepared in v0.0.3):
+collect a valid trajectory on an unknown layout, keep partial geometry
+while exploring, detect discontinuities, separate pit lane and other
+sections where possible, simplify without materially distorting the
+shape, record provenance (`learned`, never "verified centreline"), store
+locally, reuse and refine with further valid trajectories, and version or
+invalidate on layout identity or geometry changes. No bundled proprietary
+track assets and no Internet dependency.
+
+Also deferred here from SPEC-003B: physical tablet and Wi-Fi latency
+validation of the map and pairing screen, Windows Service operation of the
+local pairing rearm, and full native Windows resource validation (the
+CR-015 CI stress is synthetic and short).

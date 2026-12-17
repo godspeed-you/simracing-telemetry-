@@ -5,15 +5,18 @@ members = [
     "crates/telemetry-motec",
     "crates/telemetry-inventory",
     "crates/telemetry-storage",
+    "crates/telemetry-analysis",
+    "crates/telemetry-reference",
+    "crates/telemetry-track",
     "crates/telemetry-replay",
     "crates/telemetry-acevo",
     "crates/telemetry-server",
     "crates/telemetry-cli",
 ]
-exclude = ["tools/ld-crosscheck"]
+exclude = ["tools/ld-crosscheck", "research/ld-dump"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 rust-version = "1.94"
 license = "Apache-2.0"
@@ -25,6 +28,9 @@ telemetry-core = { path = "crates/telemetry-core" }
 telemetry-motec = { path = "crates/telemetry-motec" }
 telemetry-inventory = { path = "crates/telemetry-inventory" }
 telemetry-storage = { path = "crates/telemetry-storage" }
+telemetry-analysis = { path = "crates/telemetry-analysis" }
+telemetry-reference = { path = "crates/telemetry-reference" }
+telemetry-track = { path = "crates/telemetry-track" }
 telemetry-replay = { path = "crates/telemetry-replay" }
 telemetry-acevo = { path = "crates/telemetry-acevo" }
 telemetry-server = { path = "crates/telemetry-server" }
@@ -39,7 +45,7 @@ crossbeam-channel = "0.5"
 clap = { version = "4.5", features = ["derive"] }
 sevenz-rust2 = { version = "0.27", default-features = false }
 libc = "0.2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

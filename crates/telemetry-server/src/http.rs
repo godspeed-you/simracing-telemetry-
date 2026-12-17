@@ -6,7 +6,7 @@ use crate::auth::{Auth, AuthError, Role, SessionView};
 use crate::catalog::{Catalog, CatalogError, CatalogItem};
 use crate::config::{HostPolicy, RATES_HZ, SPEEDS};
 use crate::hub::{Command, Hub};
-use crate::protocol::{K_PER_FRAME, PROTOCOL_VERSION};
+use crate::protocol::K_PER_FRAME;
 use crate::ws;
 use axum::Json;
 use axum::Router;
@@ -49,6 +49,8 @@ pub struct App {
     /// port-specific, so other services on the same host name would
     /// otherwise receive it and two servers would overwrite each other's).
     pub cookie: String,
+    /// Global limits of the v2 API.
+    pub v2: crate::api2::V2State,
 }
 
 type AppState = State<Arc<App>>;
@@ -112,6 +114,17 @@ fn require_viewer(app: &App, headers: &HeaderMap) -> Result<Ident, Response> {
         ));
     }
     Ok(id)
+}
+
+pub(crate) fn require_viewer_pub(app: &App, headers: &HeaderMap) -> Result<(), Response> {
+    require_viewer(app, headers).map(|_| ())
+}
+
+pub(crate) fn require_session_csrf_pub(
+    app: &App,
+    headers: &HeaderMap,
+) -> Result<SessionView, Response> {
+    require_session_csrf(app, headers)
 }
 
 /// Cookie session + CSRF header (all cookie-authenticated POSTs).
@@ -294,6 +307,42 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/replay/commands", post(command))
         .route("/api/v1/diagnostics", get(diagnostics))
         .route("/api/v1/stream", get(stream))
+        .route("/api/v2/capabilities", get(crate::api2::capabilities))
+        .route(
+            "/api/v2/sessions/{id}/analysis",
+            get(crate::api2::session_analysis),
+        )
+        .route(
+            "/api/v2/references",
+            get(crate::api2::references).post(crate::api2::create_reference),
+        )
+        .route(
+            "/api/v2/references/{id}/trace",
+            get(crate::api2::reference_trace),
+        )
+        .route(
+            "/api/v2/references/{id}/retire",
+            post(crate::api2::retire_reference),
+        )
+        .route(
+            "/api/v2/references/{id}/relabel",
+            post(crate::api2::relabel_reference),
+        )
+        .route(
+            "/api/v2/comparison",
+            get(crate::api2::get_comparison).post(crate::api2::set_comparison),
+        )
+        .route(
+            "/api/v2/track/geometry/{id}",
+            get(crate::api2::track_geometry),
+        )
+        .route("/api/v2/compare", post(crate::api2::offline_compare))
+        .route("/api/v2/export", post(crate::api2::export))
+        .route("/api/v2/layouts", post(crate::api2::assign_layout))
+        .route("/api/v2/layouts/undo", post(crate::api2::undo_layout))
+        .route("/api/v2/families", post(crate::api2::family))
+        .route("/api/v2/families/undo", post(crate::api2::family_undo))
+        .route("/api/v2/overrides", get(crate::api2::overrides))
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -313,11 +362,12 @@ async fn capabilities(State(app): AppState, headers: HeaderMap) -> Response {
         "server": "simtel",
         "version": env!("CARGO_PKG_VERSION"),
         "build_id": assets::BUILD_ID,
-        "protocols": [PROTOCOL_VERSION],
+        "protocols": crate::protocol::SUPPORTED_PROTOCOLS,
         "mode": if app.lan { "lan" } else { "local" },
         "tls": app.tls,
         "pairing_required": app.auth.pairing_required,
         "control_enabled": app.auth.control_enabled,
+        "pairing_mode": app.auth.mode,
         "role": id.role,
         "source_modes": ["replay"],
         "native_sources": [],
@@ -344,6 +394,7 @@ async fn auth_session(State(app): AppState, headers: HeaderMap) -> Response {
         "mode": if app.lan { "lan" } else { "local" },
         "pairing_required": app.auth.pairing_required,
         "control_enabled": app.auth.control_enabled,
+        "pairing": app.auth.pairing_status(),
     }))
     .into_response()
 }
@@ -394,7 +445,26 @@ async fn pair(
         Err(AuthError::BadCode) => api_err(
             StatusCode::UNAUTHORIZED,
             "bad_code",
-            "pairing code not accepted",
+            if app.auth.mode == crate::auth::PairingMode::Pin {
+                "PIN not accepted"
+            } else {
+                "pairing code not accepted"
+            },
+        ),
+        Err(AuthError::PairingExpired) => api_err(
+            StatusCode::FORBIDDEN,
+            "pairing_expired",
+            "pairing time has ended; start pairing again on the server",
+        ),
+        Err(AuthError::PairingLocked) => api_err(
+            StatusCode::FORBIDDEN,
+            "pairing_locked",
+            "pairing is locked after too many wrong PINs; start pairing again on the server",
+        ),
+        Err(AuthError::PairingClosed) => api_err(
+            StatusCode::FORBIDDEN,
+            "pairing_closed",
+            "every PIN of this pairing has been used; start pairing again on the server",
         ),
         Err(AuthError::RateLimited) => api_err(
             StatusCode::TOO_MANY_REQUESTS,

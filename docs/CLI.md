@@ -86,6 +86,29 @@ deterministic. Compare `trace_sha256` across runs. Scripted controls use
 `--at` with replay-clock times: `pause@S`, `resume@S`, `seek@S=TARGET_S`,
 `speed@S=FACTOR` and `cancel@S`.
 
+## Reference workflow (SPEC-003B)
+
+```sh
+simtel migrate --backup ~/simtel-backups          # v0.0.2 store, once
+simtel import Car/Layout/run.ld --layout-from-folder
+simtel intervals [SESSION] [--json]               # classes, reasons, boundary provenance
+simtel relations                                  # duplicate families (overlap-1)
+simtel reference create SESSION INTERVAL_KEY --label "Ref"
+simtel reference list                             # status, selection slot, unavailable reason
+simtel reference select REF [REF REF REF]         # primary first; empty clears
+simtel compare SESSION INTERVAL_KEY --ref REF [--ref REF ...] --out DIR
+simtel layout assign SESSION some-layout          # audited; `layout unassign` reverts
+simtel family split A B | merge A B | representative S | undo N | log
+simtel cache stats | clear
+```
+
+Interval keys are `<index>:<start_ns>:<end_ns>` as printed by `simtel
+intervals`. `compare --out` writes `report.json` (format
+`simtel-comparison-1`: deterministic `payload`, separate `export` metadata),
+`traces.csv` and `events.csv`; it refuses to overwrite files. Reports
+contain session IDs and hashes, never paths or source file names. Owner
+actions are recorded with actor `cli` in the audit log.
+
 ## Help output (generated from the binary)
 
 ```text
@@ -103,8 +126,19 @@ Commands:
   export       Export a stored session (manifest.json + data.stdata)
   replay       Replay a stored session through the deterministic replay engine
   serve        Serve the dashboard and replay stream over HTTP/WebSocket (SPEC-002, replay only)
+  pairing      Pairing of a running server (four-digit PIN mode; local only)
   doctor       Check environment and store health
   synth-ld     Write a deterministic SYNTHETIC LD/LDX fixture (test data, not a recording)
+  track        Track geometry for the map (local files only; ADR-0010)
+  migrate      Migrate a v0.0.2 store (catalog 1) to catalog 2 (explicit, transactional)
+  analyze      Index relations and interval facts of sessions (default: all)
+  intervals    Show classified intervals (laps-1) with their reasons
+  relations    Show recording relations and families (overlap-1)
+  layout       Show or assign the layout identity of a session
+  family       Owner overrides of recording families
+  reference    Create, list, retire, validate and select references
+  compare      Offline comparison of one interval with 1-4 references; writes a report
+  cache        Derived cache statistics and cleanup
   raw-record   Record raw shared-memory regions (Windows; ABI unverified)
   raw-inspect  Verify and summarize a raw recording
   help         Print this message or the help of the given subcommand(s)
@@ -175,6 +209,10 @@ Options:
           
       --layout <LAYOUT>
           
+      --layout-from-folder
+          Record the parent folder names (`<car>/<layout>/file.ld`) as layout evidence (names only, never the path)
+      --no-analyze
+          Skip the post-import analysis (relations index, interval facts)
       --mapping <MAPPING>
           Mapping rules JSON (see docs/CLI.md)
       --json
@@ -278,24 +316,6 @@ Options:
 
 ### `simtel serve`
 
-Serves the embedded dashboard, the REST API and the WebSocket replay stream
-(SPEC-002, replay only). It opens the store read-only, so `simtel import` can
-run alongside it; the session browser picks up new sessions on refresh.
-Operating modes, pairing, TLS and limits: `docs/OPERATIONS.md`. Protocol:
-`docs/PROTOCOL-002.md`.
-
-Exit code 0 after a clean shutdown (Ctrl-C), 2 on startup errors (no store,
-refused bind, bad TLS files, unknown `--session`), 1 if the shutdown bound was
-exceeded.
-
-`--lan` accepts private LAN addresses (RFC 1918 IPv4, IPv6 `fc00::/7`).
-Public, CGNAT (100.64/10) and link-local addresses additionally need
-`--allow-non-private-bind`; multicast, broadcast, documentation, reserved and
-IPv4-mapped IPv6 addresses are always refused (`docs/OPERATIONS.md` §2). The
-check runs before the store is opened or a socket is bound. It is not a
-firewall: a private address can still be reachable from other networks, so
-restrict the port with the host firewall where that matters.
-
 ```text
 Serve the dashboard and replay stream over HTTP/WebSocket (SPEC-002, replay only)
 
@@ -338,8 +358,56 @@ Options:
           Async worker threads (1..=4) [default: 2]
       --json
           Print the startup information as one JSON line
+      --pairing <PAIRING>
+          Pairing: four-digit single-use PINs (default for loopback and private LAN binds) or high-entropy codes (required for wildcard/non-private) [possible values: pin, code]
+      --pairing-window <PAIRING_WINDOW>
+          How long a set of PINs is valid, in minutes (1..=30) [default: 5]
+      --synthetic-field <SYNTHETIC_FIELD>
+          Development/benchmark: total vehicles of a SYNTHETIC field on synthetic sessions with synthetic geometry (0 = off, max 60) [default: 0]
   -h, --help
           Print help
+```
+
+### `simtel pairing`
+
+```text
+Pairing of a running server (four-digit PIN mode; local only)
+
+Usage: simtel pairing <COMMAND>
+
+Commands:
+  rearm   Start pairing again on the running `simtel serve` of this store: new PINs, new window, failure counters and lockout cleared (local only)
+  status  Show the pairing state of the running server (no PINs)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `simtel pairing rearm`
+
+```text
+Start pairing again on the running `simtel serve` of this store: new PINs, new window, failure counters and lockout cleared (local only)
+
+Usage: simtel pairing rearm [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
+```
+
+#### `simtel pairing status`
+
+```text
+Show the pairing state of the running server (no PINs)
+
+Usage: simtel pairing status [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
 ```
 
 ### `simtel doctor`
@@ -365,9 +433,470 @@ Write a deterministic SYNTHETIC LD/LDX fixture (test data, not a recording)
 Usage: simtel synth-ld [OPTIONS] --out <OUT>
 
 Options:
-      --out <OUT>          
-      --profile <PROFILE>  [default: small] [possible values: small, representative]
-  -h, --help               Print help
+      --out <OUT>
+          
+
+      --profile <PROFILE>
+          Possible values:
+          - small
+          - representative
+          - dashboard:      Export-shaped channel names for dashboard tests (SPEC-002), 120 s
+          - laps:           Four laps of a 5.2 km synthetic circuit with LDX markers and a respawn in the last lap (SPEC-003 reference tests), ~406 s
+          - laps-alt:       Four further laps of the same circuit (other lines and noise)
+          
+          [default: small]
+
+      --geometry-out <GEOMETRY_OUT>
+          laps/laps-alt: also write the SYNTHETIC track geometry (import it with `simtel track import`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `simtel track`
+
+```text
+Track geometry for the map (local files only; ADR-0010)
+
+Usage: simtel track <COMMAND>
+
+Commands:
+  import  Validate and store a geometry file (simtel-geometry-1) in the store
+  list    List stored geometries
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `simtel track import`
+
+```text
+Validate and store a geometry file (simtel-geometry-1) in the store
+
+Usage: simtel track import [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
+```
+
+#### `simtel track list`
+
+```text
+List stored geometries
+
+Usage: simtel track list [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
+```
+
+### `simtel migrate`
+
+```text
+Migrate a v0.0.2 store (catalog 1) to catalog 2 (explicit, transactional)
+
+Usage: simtel migrate [OPTIONS]
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+      --backup <BACKUP>              Copy the v1 catalog into this directory first (rollback = restore it)
+      --json                         
+  -h, --help                         Print help
+```
+
+### `simtel analyze`
+
+```text
+Index relations and interval facts of sessions (default: all)
+
+Usage: simtel analyze [OPTIONS] [SESSIONS]...
+
+Arguments:
+  [SESSIONS]...  
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+      --json                         
+  -h, --help                         Print help
+```
+
+### `simtel intervals`
+
+```text
+Show classified intervals (laps-1) with their reasons
+
+Usage: simtel intervals [OPTIONS] [SESSION]
+
+Arguments:
+  [SESSION]  
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
+```
+
+### `simtel relations`
+
+```text
+Show recording relations and families (overlap-1)
+
+Usage: simtel relations [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
+```
+
+### `simtel layout`
+
+```text
+Show or assign the layout identity of a session
+
+Usage: simtel layout <COMMAND>
+
+Commands:
+  show      Show the effective layout identity and its evidence
+  assign    Assign a canonical layout slug ([a-z0-9-]); audited, reversible
+  unassign  Remove the owner assignment (falls back to import evidence)
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `simtel layout show`
+
+```text
+Show the effective layout identity and its evidence
+
+Usage: simtel layout show [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
+```
+
+#### `simtel layout assign`
+
+```text
+Assign a canonical layout slug ([a-z0-9-]); audited, reversible
+
+Usage: simtel layout assign [OPTIONS] <SESSION> <LAYOUT>
+
+Arguments:
+  <SESSION>  
+  <LAYOUT>   
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+#### `simtel layout unassign`
+
+```text
+Remove the owner assignment (falls back to import evidence)
+
+Usage: simtel layout unassign [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+### `simtel family`
+
+```text
+Owner overrides of recording families
+
+Usage: simtel family <COMMAND>
+
+Commands:
+  split           Separate two sessions that the relations linked
+  merge           Join two sessions into one family
+  representative  Use this session as its family's representative
+  undo            Deactivate an override by its number
+  log             Show overrides and the audit log
+  help            Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `simtel family split`
+
+```text
+Separate two sessions that the relations linked
+
+Usage: simtel family split [OPTIONS] <A> <B>
+
+Arguments:
+  <A>  
+  <B>  
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+#### `simtel family merge`
+
+```text
+Join two sessions into one family
+
+Usage: simtel family merge [OPTIONS] <A> <B>
+
+Arguments:
+  <A>  
+  <B>  
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+#### `simtel family representative`
+
+```text
+Use this session as its family's representative
+
+Usage: simtel family representative [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>  
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+#### `simtel family undo`
+
+```text
+Deactivate an override by its number
+
+Usage: simtel family undo [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+#### `simtel family log`
+
+```text
+Show overrides and the audit log
+
+Usage: simtel family log [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+  -h, --help           Print help
+```
+
+### `simtel reference`
+
+```text
+Create, list, retire, validate and select references
+
+Usage: simtel reference <COMMAND>
+
+Commands:
+  create    Create a reference from a consistent interval
+  partial   Create a partial-inspection reference over FROM..TO seconds of an interval
+  list      List references with their status and validation result
+  retire    Retire a reference (telemetry and the record are kept)
+  validate  Re-validate every active reference; orphan those whose inputs changed
+  select    Set the shared selection: primary first, then up to three overlays
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `simtel reference create`
+
+```text
+Create a reference from a consistent interval
+
+Usage: simtel reference create [OPTIONS] <SESSION> <INTERVAL>
+
+Arguments:
+  <SESSION>   
+  <INTERVAL>  Interval key (see `simtel intervals`)
+
+Options:
+      --label <LABEL>                [default: ""]
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+#### `simtel reference partial`
+
+```text
+Create a partial-inspection reference over FROM..TO seconds of an interval
+
+Usage: simtel reference partial [OPTIONS] --from <FROM> --to <TO> <SESSION> <INTERVAL>
+
+Arguments:
+  <SESSION>   
+  <INTERVAL>  
+
+Options:
+      --from <FROM>                  Start, seconds since the recording start
+      --to <TO>                      End, seconds since the recording start
+      --label <LABEL>                [default: ""]
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+#### `simtel reference list`
+
+```text
+List references with their status and validation result
+
+Usage: simtel reference list [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
+```
+
+#### `simtel reference retire`
+
+```text
+Retire a reference (telemetry and the record are kept)
+
+Usage: simtel reference retire [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+#### `simtel reference validate`
+
+```text
+Re-validate every active reference; orphan those whose inputs changed
+
+Usage: simtel reference validate [OPTIONS]
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+#### `simtel reference select`
+
+```text
+Set the shared selection: primary first, then up to three overlays
+
+Usage: simtel reference select [OPTIONS] [IDS]...
+
+Arguments:
+  [IDS]...  
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
+```
+
+### `simtel compare`
+
+```text
+Offline comparison of one interval with 1-4 references; writes a report
+
+Usage: simtel compare [OPTIONS] --ref <REFS> --out <OUT> <SESSION> <INTERVAL>
+
+Arguments:
+  <SESSION>   
+  <INTERVAL>  Interval key of the current session (see `simtel intervals`)
+
+Options:
+      --ref <REFS>                     Reference ID (repeat: primary first, then up to three overlays)
+      --partial-start <PARTIAL_START>  Partial inspection: current start, seconds since recording start
+      --out <OUT>                      Output directory (report.json, traces.csv, events.csv)
+      --store <STORE>                  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>    Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                           Print help
+```
+
+### `simtel cache`
+
+```text
+Derived cache statistics and cleanup
+
+Usage: simtel cache <COMMAND>
+
+Commands:
+  stats  Show entries and bytes of the derived cache
+  clear  Remove every cache entry (references and selection are kept)
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `simtel cache stats`
+
+```text
+Show entries and bytes of the derived cache
+
+Usage: simtel cache stats [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+  -h, --help           Print help
+```
+
+#### `simtel cache clear`
+
+```text
+Remove every cache entry (references and selection are kept)
+
+Usage: simtel cache clear [OPTIONS]
+
+Options:
+      --store <STORE>                Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --lock-timeout <LOCK_TIMEOUT>  Seconds a write waits for another writer's store lock [default: 30]
+  -h, --help                         Print help
 ```
 
 ### `simtel raw-record`

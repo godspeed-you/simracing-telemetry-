@@ -4,7 +4,7 @@
 //
 // What it does, in headless Chromium:
 //   * Every 30 s it cycles the active layout through Drive → Engineer →
-//     Analysis → a user copy.
+//     Analysis → Compare → a user copy.
 //   * Every 2 min it edits that user copy through the app's editor API:
 //     remove its last widget and save, then on the next round add a widget
 //     of that type back and save. Profile count and layout size stay bounded.
@@ -52,7 +52,7 @@ async function main() {
     if (app.saveEditor()) throw new Error('initial save failed');
     return app.profiles.activeId;
   });
-  const cycle = ['preset-drive', 'preset-engineer', 'preset-analysis', customId];
+  const cycle = ['preset-drive', 'preset-engineer', 'preset-analysis', 'preset-compare', customId];
   const samples = [];
   const edits = [];
   let added = null;

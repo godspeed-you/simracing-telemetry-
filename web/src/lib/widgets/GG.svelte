@@ -4,7 +4,7 @@
   import { V_VALID } from '../protocol/frame';
   import { niceTicks, prepare } from '../plot/draw';
   import { observe, plotTheme } from '../plot/observe';
-  import { converter, formatNumber } from '../units';
+  import { formatNumber } from '../units';
   import { cfgNum, cfgStr } from './common';
 
   let { inst }: { inst: WidgetInstance } = $props();
@@ -22,15 +22,22 @@
   const tolNs = $derived(cfgNum(inst.config, 'max_gap_ms', 25) * 1e6);
   const lat = $derived.by(() => (void tel.schema, tel.byId.get(latId)));
   const lon = $derived.by(() => (void tel.schema, tel.byId.get(lonId)));
-  // Convert to g only when both are verified accelerations (SI m/s²).
-  const inG = $derived(lat?.si_unit === 'm/s²' && lon?.si_unit === 'm/s²');
-  const cx = $derived(converter(lat, inG ? 'g' : ''));
-  const cy = $derived(converter(lon, inG ? 'g' : ''));
+  // ADR-0008 §4: values are never converted. With the explicit rule
+  // acevo-motec-g-1 both axes are labelled as inferred g; otherwise the raw
+  // source unit is shown as unverified. (SPEC-002 divided m/s² by 9.81,
+  // which was wrong for exports whose values are already in g.)
+  const interp = $derived(
+    lat?.unit_interpretation?.unit === 'g' && lon?.unit_interpretation?.unit === 'g' ? lat.unit_interpretation : null,
+  );
+  const unitText = $derived(
+    interp ? `g (inferred, export label ${lat?.source_unit ?? ''}, unverified)` : `source unit ${lat?.source_unit || '?'} (unverified)`,
+  );
+  const id = (v: number) => v;
   const problem = $derived(
     !tel.schema ? 'Waiting for session…'
     : !lat || !lon ? 'Acceleration channel not in this session'
     : lat.status !== 'available' || lon.status !== 'available' ? 'Acceleration channel unsupported'
-    : !inG ? 'Units differ or are not verified accelerations; G-G needs matching m/s² channels'
+    : lat.source_unit !== lon.source_unit ? 'The two channels have different source units'
     : null,
   );
   let pairs = $state(0);
@@ -68,8 +75,8 @@
         }
       }
       if (best < 0) continue;
-      const x = cx.f(rx.vAt(i));
-      const y = cy.f(ry.vAt(best));
+      const x = id(rx.vAt(i));
+      const y = id(ry.vAt(best));
       if (Number.isFinite(x) && Number.isFinite(y)) pts.push({ x, y, t });
     }
     const last = pts.length ? pts[pts.length - 1]! : null;
@@ -135,10 +142,10 @@
 <div class="gg" role="group" aria-label="G-G scatter">
   <div class="plot-head">
     <span class="label">G-G</span>
-    <span class="lmeta">x {lat?.name ?? latId} · y {lon?.name ?? lonId} · {inG ? 'g' : 'raw'} · source sign, unverified · pair ≤ {cfgNum(inst.config, 'max_gap_ms', 25)} ms</span>
+    <span class="lmeta">x {lat?.name ?? latId} · y {lon?.name ?? lonId} · {unitText} · source sign, unverified · pair ≤ {cfgNum(inst.config, 'max_gap_ms', 25)} ms</span>
   </div>
   <div class="plot-body" bind:this={box}>
-    <canvas bind:this={canvas} aria-label="G-G scatter: {pairs} matched pairs{latest ? `, latest x ${formatNumber(latest.x, 2)} y ${formatNumber(latest.y, 2)} g` : ''}"></canvas>
+    <canvas bind:this={canvas} aria-label="G-G scatter: {pairs} matched pairs{latest ? `, latest x ${formatNumber(latest.x, 2)} y ${formatNumber(latest.y, 2)} ${interp ? 'g (inferred)' : (lat?.source_unit ?? '')}` : ''}"></canvas>
     {#if problem}<p class="overlay">{problem}</p>{/if}
   </div>
 </div>

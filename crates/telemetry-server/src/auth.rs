@@ -1,7 +1,12 @@
-//! Pairing codes, server-side sessions, roles and rate limits
-//! (SPEC-002 §5, ADR-0004 §4).
+//! Pairing, server-side sessions, roles and rate limits (SPEC-002 §5,
+//! ADR-0004 §4, ADR-0009).
 //!
-//! * Pairing codes have 128 bits from the OS CSPRNG. Only their SHA-256 is kept.
+//! * PIN mode (default, ADR-0009): two four-digit single-use PINs (viewer,
+//!   operator) per pairing window of 5 minutes; per-client and global
+//!   failure limits, global lockout until a local rearm.
+//! * Code mode (high entropy): pairing codes have 128 bits from the OS
+//!   CSPRNG and stay valid until the server stops. Only SHA-256 of a PIN or
+//!   code is kept.
 //! * Session tokens have 256 bits. The server stores `SHA-256(token)` only, and
 //!   the browser gets the token in an `HttpOnly; SameSite=Strict` cookie.
 //! * Every state is in memory and bounded; a restart invalidates everything.
@@ -40,6 +45,53 @@ pub enum AuthError {
     RateLimited,
     TooManySessions,
     RandomUnavailable,
+    /// PIN mode: the pairing window has ended (rearm on the server).
+    PairingExpired,
+    /// PIN mode: too many failed attempts in this window (rearm on the
+    /// server).
+    PairingLocked,
+    /// PIN mode: every PIN of this window has been used (rearm on the
+    /// server).
+    PairingClosed,
+}
+
+/// How browsers pair (ADR-0009).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingMode {
+    /// Four-digit single-use PINs in a bounded window (default).
+    Pin,
+    /// 128-bit codes valid until the server stops.
+    Code,
+}
+
+pub const PIN_WINDOW_DEFAULT: Duration = Duration::from_secs(5 * 60);
+/// Failed PIN attempts per client address and window.
+pub const PIN_CLIENT_FAILURES: u32 = 3;
+/// Failed PIN attempts per window, all clients and roles: then locked.
+pub const PIN_GLOBAL_FAILURES: u32 = 5;
+
+/// State of the PIN pairing window (one lock: check, consumption and
+/// failure accounting are atomic).
+#[derive(Debug)]
+struct PinWindow {
+    viewer: Option<TokenHash>,
+    operator: Option<TokenHash>,
+    opened: Instant,
+    window: Duration,
+    failures: u32,
+    per_ip: HashMap<IpAddr, u32>,
+    locked: bool,
+    serial: u64,
+}
+
+/// What a client may learn about pairing (never PINs or per-client data).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PairingStatus {
+    pub mode: PairingMode,
+    /// `open`, `expired`, `locked`, `closed` (all used) or `not_required`.
+    pub state: &'static str,
+    pub expires_in_s: Option<u64>,
 }
 
 /// A live session as seen by request handlers.
@@ -86,11 +138,26 @@ struct IpState {
     locked_until: Option<Instant>,
 }
 
-/// Codes generated at startup, shown once on the server terminal.
-#[derive(Clone, Debug, Default)]
+/// PINs or codes, shown only on the server terminal (and to the local
+/// rearm command).
+#[derive(Clone, Debug)]
 pub struct PairingCodes {
+    pub mode: PairingMode,
     pub viewer: Option<String>,
     pub operator: Option<String>,
+    /// PIN mode: how long the PINs are valid.
+    pub window: Option<Duration>,
+}
+
+impl Default for PairingCodes {
+    fn default() -> Self {
+        PairingCodes {
+            mode: PairingMode::Code,
+            viewer: None,
+            operator: None,
+            window: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -98,8 +165,10 @@ pub struct Auth {
     /// LAN mode: viewers must pair.
     pub pairing_required: bool,
     pub control_enabled: bool,
+    pub mode: PairingMode,
     viewer_code: Option<TokenHash>,
     operator_code: Option<TokenHash>,
+    pin: Mutex<PinWindow>,
     sessions: Mutex<HashMap<TokenHash, Entry>>,
     limiter: Mutex<Limiter>,
     pub pairing_failures: AtomicU64,
@@ -158,6 +227,36 @@ fn format_code(bytes: &[u8; 16]) -> String {
     grouped
 }
 
+/// A uniformly distributed four-digit PIN (rejection sampling; leading
+/// zeroes kept).
+pub fn random_pin() -> Result<String, AuthError> {
+    loop {
+        let b = random_bytes::<2>()?;
+        let v = u16::from_le_bytes(b);
+        // 65536 - 65536 % 10000 = 60000: values below are uniform mod 10000
+        if v < 60_000 {
+            return Ok(format!("{:04}", v % 10_000));
+        }
+    }
+}
+
+/// Two distinct PINs.
+fn pin_pair() -> Result<(String, String), AuthError> {
+    let v = random_pin()?;
+    loop {
+        let o = random_pin()?;
+        if o != v {
+            return Ok((v, o));
+        }
+    }
+}
+
+/// Exactly four ASCII digits (surrounding whitespace ignored).
+fn pin_input(s: &str) -> Option<&str> {
+    let t = s.trim();
+    (t.len() == 4 && t.bytes().all(|b| b.is_ascii_digit())).then_some(t)
+}
+
 /// Normalize user input: ignore separators and case.
 fn normalize_code(s: &str) -> String {
     s.chars()
@@ -174,31 +273,79 @@ fn now_unix() -> u64 {
 }
 
 impl Auth {
-    /// Create the auth state and the codes to print. `pairing_required` is LAN
-    /// mode; `control_enabled` is `--browser-control`.
+    /// High-entropy (code mode) auth state and the codes to print.
+    /// `pairing_required` is LAN mode; `control_enabled` is
+    /// `--browser-control`.
     pub fn new(
         pairing_required: bool,
         control_enabled: bool,
     ) -> Result<(Auth, PairingCodes), AuthError> {
-        let mut codes = PairingCodes::default();
+        Self::with_pairing(
+            pairing_required,
+            control_enabled,
+            PairingMode::Code,
+            PIN_WINDOW_DEFAULT,
+        )
+    }
+
+    /// Auth state for a pairing mode (ADR-0009).
+    pub fn with_pairing(
+        pairing_required: bool,
+        control_enabled: bool,
+        mode: PairingMode,
+        window: Duration,
+    ) -> Result<(Auth, PairingCodes), AuthError> {
+        let mut codes = PairingCodes {
+            mode,
+            ..PairingCodes::default()
+        };
         let mut viewer_code = None;
         let mut operator_code = None;
-        if pairing_required {
-            let c = format_code(&random_bytes::<16>()?);
-            viewer_code = Some(sha256(normalize_code(&c).as_bytes()));
-            codes.viewer = Some(c);
-        }
-        if control_enabled {
-            let c = format_code(&random_bytes::<16>()?);
-            operator_code = Some(sha256(normalize_code(&c).as_bytes()));
-            codes.operator = Some(c);
+        let now = Instant::now();
+        let mut pin = PinWindow {
+            viewer: None,
+            operator: None,
+            opened: now,
+            window,
+            failures: 0,
+            per_ip: HashMap::new(),
+            locked: false,
+            serial: 0,
+        };
+        match mode {
+            PairingMode::Code => {
+                if pairing_required {
+                    let c = format_code(&random_bytes::<16>()?);
+                    viewer_code = Some(sha256(normalize_code(&c).as_bytes()));
+                    codes.viewer = Some(c);
+                }
+                if control_enabled {
+                    let c = format_code(&random_bytes::<16>()?);
+                    operator_code = Some(sha256(normalize_code(&c).as_bytes()));
+                    codes.operator = Some(c);
+                }
+            }
+            PairingMode::Pin => {
+                codes.window = Some(window);
+                let (v, o) = pin_pair()?;
+                if pairing_required {
+                    pin.viewer = Some(sha256(v.as_bytes()));
+                    codes.viewer = Some(v);
+                }
+                if control_enabled {
+                    pin.operator = Some(sha256(o.as_bytes()));
+                    codes.operator = Some(o);
+                }
+            }
         }
         Ok((
             Auth {
                 pairing_required,
                 control_enabled,
+                mode,
                 viewer_code,
                 operator_code,
+                pin: Mutex::new(pin),
                 sessions: Mutex::new(HashMap::new()),
                 limiter: Mutex::new(Limiter::default()),
                 pairing_failures: AtomicU64::new(0),
@@ -207,8 +354,126 @@ impl Auth {
         ))
     }
 
+    /// PIN mode: new PINs, a new window, cleared failure counters and
+    /// lockout; previous PINs become invalid. Existing sessions are not
+    /// touched. Only reachable locally (server terminal, admin listener).
+    pub fn rearm(&self) -> Result<PairingCodes, AuthError> {
+        if self.mode != PairingMode::Pin {
+            return Err(AuthError::BadCode);
+        }
+        let (v, o) = pin_pair()?;
+        let mut w = self.pin.lock().unwrap_or_else(|e| e.into_inner());
+        w.viewer = self.pairing_required.then(|| sha256(v.as_bytes()));
+        w.operator = self.control_enabled.then(|| sha256(o.as_bytes()));
+        w.opened = Instant::now();
+        w.failures = 0;
+        w.per_ip.clear();
+        w.locked = false;
+        w.serial += 1;
+        Ok(PairingCodes {
+            mode: PairingMode::Pin,
+            viewer: self.pairing_required.then_some(v),
+            operator: self.control_enabled.then_some(o),
+            window: Some(w.window),
+        })
+    }
+
+    /// Public pairing status (no PINs, no per-client data).
+    pub fn pairing_status(&self) -> PairingStatus {
+        if !self.pairing_required && !self.control_enabled {
+            return PairingStatus {
+                mode: self.mode,
+                state: "not_required",
+                expires_in_s: None,
+            };
+        }
+        if self.mode == PairingMode::Code {
+            return PairingStatus {
+                mode: self.mode,
+                state: "open",
+                expires_in_s: None,
+            };
+        }
+        let w = self.pin.lock().unwrap_or_else(|e| e.into_inner());
+        let left = w.window.checked_sub(w.opened.elapsed());
+        let state = if w.locked {
+            "locked"
+        } else if left.is_none() {
+            "expired"
+        } else if w.viewer.is_none() && w.operator.is_none() {
+            "closed"
+        } else {
+            "open"
+        };
+        PairingStatus {
+            mode: self.mode,
+            state,
+            expires_in_s: (state == "open").then(|| left.map_or(0, |d| d.as_secs())),
+        }
+    }
+
+    /// The pairing window number (increments on every rearm).
+    pub fn pairing_serial(&self) -> u64 {
+        self.pin.lock().map(|w| w.serial).unwrap_or(0)
+    }
+
+    /// PIN mode pairing: check, consume and account in one critical
+    /// section (concurrent requests cannot use a PIN twice).
+    fn pair_pin(&self, input: &str, ip: IpAddr) -> Result<(String, SessionView), AuthError> {
+        let now = Instant::now();
+        let mut w = self.pin.lock().unwrap_or_else(|e| e.into_inner());
+        if w.locked {
+            return Err(AuthError::PairingLocked);
+        }
+        if now.duration_since(w.opened) > w.window {
+            return Err(AuthError::PairingExpired);
+        }
+        if w.viewer.is_none() && w.operator.is_none() {
+            return Err(AuthError::PairingClosed);
+        }
+        if w.per_ip.get(&ip).copied().unwrap_or(0) >= PIN_CLIENT_FAILURES {
+            return Err(AuthError::RateLimited);
+        }
+        // Compare against both PINs in constant time (no early exit); a
+        // malformed entry is compared too and counts as a failure.
+        let h = sha256(pin_input(input).unwrap_or("x").as_bytes());
+        let op = w.operator.as_ref().is_some_and(|c| ct_eq(c, &h));
+        let vi = w.viewer.as_ref().is_some_and(|c| ct_eq(c, &h));
+        let role = if op {
+            Role::Operator
+        } else if vi {
+            Role::Viewer
+        } else {
+            self.pairing_failures.fetch_add(1, Ordering::Relaxed);
+            w.failures += 1;
+            if !w.per_ip.contains_key(&ip) && w.per_ip.len() >= IP_TABLE_MAX {
+                // bounded table; the global counter still limits guessing
+                if let Some(k) = w.per_ip.keys().next().copied() {
+                    w.per_ip.remove(&k);
+                }
+            }
+            *w.per_ip.entry(ip).or_insert(0) += 1;
+            if w.failures >= PIN_GLOBAL_FAILURES {
+                w.locked = true;
+            }
+            return Err(AuthError::BadCode);
+        };
+        let r = self.new_session(role, now);
+        if r.is_ok() {
+            // consumed only when the session exists (single use)
+            match role {
+                Role::Operator => w.operator = None,
+                Role::Viewer => w.viewer = None,
+            }
+        }
+        r
+    }
+
     /// Exchange a pairing code for a session. Returns `(token, view)`.
     pub fn pair(&self, code: &str, ip: IpAddr) -> Result<(String, SessionView), AuthError> {
+        if self.mode == PairingMode::Pin {
+            return self.pair_pin(code, ip);
+        }
         let now = Instant::now();
         // A locked-out address may not guess at all.
         self.check_ip_lock(ip, now)?;
@@ -226,6 +491,11 @@ impl Auth {
         } else {
             return Err(self.fail(ip, now));
         };
+        self.new_session(role, now)
+    }
+
+    /// Create a session for `role` (bounded table; LRU viewer eviction).
+    fn new_session(&self, role: Role, now: Instant) -> Result<(String, SessionView), AuthError> {
         let token_bytes = random_bytes::<32>()?;
         let token = hex(&token_bytes);
         let hash = sha256(token.as_bytes());
@@ -577,5 +847,185 @@ mod tests {
         assert!(Auth::csrf_ok(&v, Some("abc")));
         assert!(!Auth::csrf_ok(&v, Some("abd")));
         assert!(!Auth::csrf_ok(&v, None));
+    }
+
+    // ---------------------------------------------------- PIN mode (R11)
+
+    fn pin_auth(lan: bool, control: bool, window: Duration) -> (Auth, PairingCodes) {
+        Auth::with_pairing(lan, control, PairingMode::Pin, window).unwrap()
+    }
+
+    fn wrong(c: &PairingCodes) -> String {
+        // a four-digit PIN that is neither of the valid ones
+        (0..10_000)
+            .map(|n| format!("{n:04}"))
+            .find(|x| Some(x) != c.viewer.as_ref() && Some(x) != c.operator.as_ref())
+            .unwrap()
+    }
+
+    #[test]
+    fn pins_are_four_digits_uniform_and_distinct() {
+        let mut leading_zero = 0;
+        let mut first = [0u32; 10];
+        for _ in 0..4000 {
+            let p = random_pin().unwrap();
+            assert_eq!(p.len(), 4);
+            assert!(p.bytes().all(|b| b.is_ascii_digit()));
+            if p.starts_with('0') {
+                leading_zero += 1;
+            }
+            first[(p.as_bytes()[0] - b'0') as usize] += 1;
+        }
+        // leading zeroes occur (about 10 %), every first digit occurs
+        assert!(leading_zero > 200, "{leading_zero}");
+        assert!(first.iter().all(|&n| n > 200), "{first:?}");
+        for _ in 0..200 {
+            let (_, c) = pin_auth(true, true, PIN_WINDOW_DEFAULT);
+            assert_ne!(c.viewer, c.operator);
+        }
+    }
+
+    #[test]
+    fn pin_selects_the_role_and_is_single_use() {
+        let (a, c) = pin_auth(true, true, PIN_WINDOW_DEFAULT);
+        assert_eq!(a.pairing_status().state, "open");
+        let (_, s) = a.pair(c.operator.as_deref().unwrap(), ip(1)).unwrap();
+        assert_eq!(s.role, Role::Operator);
+        let (tok, s) = a
+            .pair(&format!(" {} ", c.viewer.as_deref().unwrap()), ip(2))
+            .unwrap();
+        assert_eq!(s.role, Role::Viewer);
+        // used PINs are invalid; all used: closed
+        assert_eq!(a.pairing_status().state, "closed");
+        assert_eq!(
+            a.pair(c.viewer.as_deref().unwrap(), ip(3)).unwrap_err(),
+            AuthError::PairingClosed
+        );
+        assert!(a.lookup(&tok).is_some());
+    }
+
+    #[test]
+    fn leading_zero_pin_pairs() {
+        // a window whose viewer PIN starts with 0 (retry until one does)
+        for _ in 0..10_000 {
+            let (a, c) = pin_auth(true, false, PIN_WINDOW_DEFAULT);
+            let v = c.viewer.clone().unwrap();
+            if v.starts_with('0') {
+                assert!(
+                    a.pair(v.strip_prefix('0').unwrap(), ip(1)).is_err(),
+                    "three digits are not the PIN"
+                );
+                assert_eq!(a.pair(&v, ip(2)).unwrap().1.role, Role::Viewer);
+                return;
+            }
+        }
+        panic!("no leading-zero PIN in 10,000 windows");
+    }
+
+    #[test]
+    fn concurrent_attempts_consume_a_pin_once() {
+        let (a, c) = pin_auth(true, true, PIN_WINDOW_DEFAULT);
+        let a = std::sync::Arc::new(a);
+        let pin = c.operator.clone().unwrap();
+        let ok = std::sync::Arc::new(AtomicU64::new(0));
+        let hs: Vec<_> = (0..16u8)
+            .map(|n| {
+                let (a, pin, ok) = (a.clone(), pin.clone(), ok.clone());
+                std::thread::spawn(move || {
+                    if a.pair(&pin, ip(n)).is_ok() {
+                        ok.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert_eq!(ok.load(Ordering::SeqCst), 1, "exactly one session per PIN");
+    }
+
+    #[test]
+    fn expired_window_refuses_valid_pins() {
+        let (a, c) = pin_auth(true, false, Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(a.pairing_status().state, "expired");
+        assert_eq!(
+            a.pair(c.viewer.as_deref().unwrap(), ip(1)).unwrap_err(),
+            AuthError::PairingExpired
+        );
+    }
+
+    #[test]
+    fn per_client_limit_then_global_lockout_across_addresses() {
+        let (a, c) = pin_auth(true, true, PIN_WINDOW_DEFAULT);
+        let w = wrong(&c);
+        for _ in 0..PIN_CLIENT_FAILURES {
+            assert_eq!(a.pair(&w, ip(1)).unwrap_err(), AuthError::BadCode);
+        }
+        // this address may not guess any more, even with a valid PIN
+        assert_eq!(
+            a.pair(c.viewer.as_deref().unwrap(), ip(1)).unwrap_err(),
+            AuthError::RateLimited
+        );
+        // distributed guessing: two more failures from new addresses lock
+        // pairing for everybody (5 per window, all clients and roles)
+        assert_eq!(a.pair(&w, ip(2)).unwrap_err(), AuthError::BadCode);
+        assert_eq!(
+            a.pair("12a4", ip(3)).unwrap_err(),
+            AuthError::BadCode,
+            "malformed counts"
+        );
+        assert_eq!(a.pairing_status().state, "locked");
+        for n in 4..40 {
+            assert_eq!(
+                a.pair(c.viewer.as_deref().unwrap(), ip(n)).unwrap_err(),
+                AuthError::PairingLocked
+            );
+        }
+        assert_eq!(a.pairing_failures.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn rearm_issues_new_pins_and_keeps_sessions() {
+        let (a, c) = pin_auth(true, true, PIN_WINDOW_DEFAULT);
+        let (tok, _) = a.pair(c.viewer.as_deref().unwrap(), ip(1)).unwrap();
+        let w = wrong(&c);
+        for n in 0..PIN_GLOBAL_FAILURES as u8 {
+            let _ = a.pair(&w, ip(10 + n));
+        }
+        assert_eq!(a.pairing_status().state, "locked");
+        // the existing session survives the lockout
+        assert!(a.lookup(&tok).is_some());
+        let serial = a.pairing_serial();
+        let c2 = a.rearm().unwrap();
+        assert_eq!(a.pairing_serial(), serial + 1);
+        assert_eq!(a.pairing_status().state, "open");
+        // previous PINs are invalid (unless the new draw repeats one)
+        let old_op = c.operator.clone().unwrap();
+        if Some(&old_op) != c2.operator.as_ref() && Some(&old_op) != c2.viewer.as_ref() {
+            assert_eq!(a.pair(&old_op, ip(50)).unwrap_err(), AuthError::BadCode);
+        }
+        assert_eq!(
+            a.pair(c2.operator.as_deref().unwrap(), ip(51))
+                .unwrap()
+                .1
+                .role,
+            Role::Operator
+        );
+        assert!(a.lookup(&tok).is_some(), "sessions survive the rearm");
+    }
+
+    #[test]
+    fn rearm_is_pin_mode_only_and_status_hides_pins() {
+        let (a, _) = Auth::new(true, true).unwrap();
+        assert!(a.rearm().is_err());
+        assert_eq!(a.pairing_status().mode, PairingMode::Code);
+        let (p, c) = pin_auth(false, true, PIN_WINDOW_DEFAULT);
+        assert!(c.viewer.is_none(), "loopback viewers do not pair");
+        let st = serde_json::to_string(&p.pairing_status()).unwrap();
+        assert!(!st.contains(c.operator.as_deref().unwrap()));
+        let (n, c) = pin_auth(false, false, PIN_WINDOW_DEFAULT);
+        assert!(c.viewer.is_none() && c.operator.is_none());
+        assert_eq!(n.pairing_status().state, "not_required");
     }
 }

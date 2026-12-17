@@ -17,7 +17,7 @@ export type Field =
   | { key: string; kind: 'enum'; label: string; options: { value: string | number; label: string }[] }
   | { key: string; kind: 'bool'; label: string };
 
-export type Category = 'Values' | 'Inputs' | 'Plots' | 'Session' | 'Vehicle' | 'Reference';
+export type Category = 'Values' | 'Inputs' | 'Plots' | 'Session' | 'Vehicle' | 'Reference' | 'Track';
 
 export interface WidgetDef {
   type: string;
@@ -236,14 +236,64 @@ const DEFS: WidgetDef[] = [
   },
   {
     type: 'reference.delta',
-    version: 1,
-    title: 'Delta (SPEC-003)',
+    version: 2,
+    title: 'Delta (estimated)',
     category: 'Reference',
     priority: 'P0',
-    description: 'Placeholder: lap reference and delta are not available until SPEC-003. Never shows a number.',
+    description: 'Estimated elapsed-time and speed delta to the shared reference (primary large, overlays small) with its state; unverified timing, never a PB.',
     min: { w: 2, h: 3 },
     max: { w: 12, h: 12 },
     size: { w: 4, h: 6 },
+    fields: [
+      { key: 'show_speed', kind: 'bool', label: 'Show speed delta' },
+      { key: 'show_overlays', kind: 'bool', label: 'Show overlays (this browser)' },
+    ],
+    defaults: { show_speed: true, show_overlays: true },
+    channels: () => [],
+  },
+  {
+    type: 'reference.trace',
+    version: 1,
+    title: 'Reference trace',
+    category: 'Reference',
+    priority: 'P0',
+    description: 'Estimated delta or speed against reference distance for the primary and overlays; gaps, provisional parts and revisions visible.',
+    min: { w: 4, h: 4 },
+    max: { w: 12, h: 32 },
+    size: { w: 8, h: 8 },
+    fields: [
+      { key: 'metric', kind: 'enum', label: 'Metric', options: [{ value: 'delta', label: 'Estimated delta' }, { value: 'speed', label: 'Speed vs reference' }] },
+      { key: 'window_m', kind: 'number', label: 'Window (m)', min: 200, max: 25000, step: 100 },
+      { key: 'lookahead_m', kind: 'number', label: 'Reference lookahead (m, speed only)', min: 0, max: 1000, step: 50 },
+      { key: 'show_overlays', kind: 'bool', label: 'Show overlays (this browser)' },
+    ],
+    defaults: { metric: 'delta', window_m: 1500, lookahead_m: 0, show_overlays: true },
+    channels: () => [],
+  },
+  {
+    type: 'reference.events',
+    version: 1,
+    title: 'Reference events',
+    category: 'Reference',
+    priority: 'P0',
+    description: 'Offline comparison of one interval: segment times between matched anchors and event differences with the significance caveat; export.',
+    min: { w: 4, h: 6 },
+    max: { w: 12, h: 48 },
+    size: { w: 6, h: 12 },
+    fields: [{ key: 'show_insignificant', kind: 'bool', label: 'Show differences within uncertainty' }],
+    defaults: { show_insignificant: true },
+    channels: () => [],
+  },
+  {
+    type: 'reference.select',
+    version: 1,
+    title: 'Reference selection',
+    category: 'Reference',
+    priority: 'P0',
+    description: 'Shared primary/overlay selection, interval evidence and owner actions (operator only).',
+    min: { w: 3, h: 6 },
+    max: { w: 12, h: 64 },
+    size: { w: 4, h: 14 },
     fields: [],
     defaults: {},
     channels: () => [],
@@ -297,6 +347,31 @@ const DEFS: WidgetDef[] = [
     ],
     defaults: { lat: 'motec.G_LAT', lon: 'motec.G_LON', window_s: 10, max_gap_ms: 25 },
     channels: (c) => nonEmpty([str(c, 'lat'), str(c, 'lon')]),
+  },
+  {
+    type: 'track.map',
+    version: 1,
+    title: 'Track map',
+    category: 'Track',
+    priority: 'P0',
+    description: 'Track geometry with the own vehicle and opponents where the source provides positions; full track or following, bounded trails; explicit unavailable state (no positions are derived from speed or alignment).',
+    min: { w: 2, h: 3 },
+    max: { w: 24, h: 48 },
+    size: { w: 4, h: 6 },
+    fields: [
+      { key: 'view', kind: 'enum', label: 'View', options: [{ value: 'full', label: 'Full track' }, { value: 'player', label: 'Follow own vehicle' }] },
+      { key: 'zoom', kind: 'number', label: 'Zoom (follow view)', min: 1, max: 20, step: 0.5 },
+      { key: 'orientation', kind: 'enum', label: 'Orientation', options: [{ value: 'fixed', label: 'Fixed (north up)' }, { value: 'heading', label: 'Heading up (when heading is valid)' }] },
+      { key: 'opponents', kind: 'bool', label: 'Show opponents' },
+      { key: 'labels', kind: 'bool', label: 'Racing-position labels' },
+      { key: 'marker_size', kind: 'number', label: 'Marker size (px)', min: 3, max: 16, step: 1 },
+      { key: 'trail', kind: 'enum', label: 'Trails', options: [{ value: 'off', label: 'Off' }, { value: 'own', label: 'Own vehicle' }, { value: 'all', label: 'All vehicles' }] },
+      { key: 'trail_s', kind: 'number', label: 'Trail length (s)', min: 0, max: 60, step: 5 },
+      { key: 'show_pit', kind: 'bool', label: 'Show pit lane and other sections' },
+      { key: 'contrast', kind: 'enum', label: 'Contrast', options: [{ value: 'normal', label: 'Normal' }, { value: 'high', label: 'High' }] },
+    ],
+    defaults: { view: 'full', zoom: 4, orientation: 'fixed', opponents: true, labels: true, marker_size: 7, trail: 'own', trail_s: 20, show_pit: true, contrast: 'normal' },
+    channels: () => [],
   },
 ];
 

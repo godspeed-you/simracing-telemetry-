@@ -1,0 +1,19 @@
+[package]
+name = "telemetry-analysis"
+description = "Pure reference-comparison algorithms: relations, intervals, odometer, curvature anchors, causal alignment and metrics (SPEC-003B)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+telemetry-core.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
