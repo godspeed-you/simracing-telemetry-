@@ -5,7 +5,7 @@ Proposed scope; no dates promised. Linux-first, native rig verification deferred
 |---|---|---|
 | v0.0.1 | Foundation, LD import, storage, replay; prepared native recorder if evidence supports it | SPEC-001 Linux + Windows CI; native gate explicitly deferred |
 | v0.0.2 | Web server, responsive live replay dashboard | SPEC-002 browser + stream tests |
-| v0.0.3 | Reference engine, offline comparison | SPEC-003 alignment/accuracy |
+| v0.0.3 | Reference engine, offline comparison (candidate on `spec-003/reference-engine`, awaiting review) | SPEC-003 alignment/accuracy |
 | v0.0.4 | Dynamics and coaching indicators | SPEC-004 capability-aware analysis |
 | v0.1.0 | Real ACE live integration at rig | SPEC-005 all native gates passed |
 | v0.2+ | Setup A/B validation, longitudinal coaching, additional adapters | New specs after evidence |

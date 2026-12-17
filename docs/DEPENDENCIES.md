@@ -17,7 +17,7 @@ enforced by `deny.toml` (cargo-deny) locally and in CI. Versions are pinned by
 | crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 | replay | bounded queues, `Select` for cancellation |
 | sevenz-rust2 (no default features) | 0.27.0 | Apache-2.0 | inventory | in-process 7z reading (pure Rust, lzma-rust2) |
 | clap (derive) | 4.6.10 | MIT OR Apache-2.0 | cli | argument parsing |
-| libc (Unix only) | 0.2.191 | MIT OR Apache-2.0 | storage | `statvfs` free-space check |
+| libc (Unix only; server: Linux glibc only) | 0.2.191 | MIT OR Apache-2.0 | storage, server | `statvfs` free-space check; `mallopt`/`malloc_trim` for `simtel serve` |
 | windows-sys (Windows only) | 0.61.2 | MIT OR Apache-2.0 | acevo | read-only named file mappings |
 | tokio | 1.54.1 | MIT | server, cli | async runtime (bounded worker threads) |
 | axum (no default features: http1, json, query, ws, tokio) | 0.8.9 | MIT | server | HTTP routing, WebSocket upgrade |
@@ -139,6 +139,8 @@ SPEC-001 (2026-12-09):
 The workspace sets `unsafe_code = "deny"`. Local `#[allow(unsafe_code)]`
 exists only for FFI:
 * `telemetry-storage::free_space`: `libc::statvfs` (Unix).
+* `telemetry-server::memory`: `libc::mallopt` (two parameters) and
+  `libc::malloc_trim` (Linux glibc; `docs/OPERATIONS.md` §4).
 * `telemetry-acevo::windows`: `OpenFileMappingW`, `MapViewOfFile`,
   `VirtualQuery`, `UnmapViewOfFile`, `CloseHandle`, and volatile reads of the
   mapped view.

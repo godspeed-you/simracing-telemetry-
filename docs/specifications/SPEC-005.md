@@ -12,3 +12,27 @@ Tablet: actual browser/OS/model and CSS viewport recorded; test landscape Drive,
 - N04: paired game performance evidence; no silent data loss; target deviation explicitly accepted by owner.
 - N05: unattended user startup, shutdown, restart, config and LAN security verified. Service optional; if shipped, session/IPC/install/uninstall tested.
 - N06: release binary, reproducible build instructions, checksums, license/dependency inventory, operating guide, final acceptance record. Owner approves release.
+
+## Planned recordings for reference and dynamics validation (owner decision 6, SPEC-003B)
+
+Added after SPEC-003B; a plan, not a gate. The SPEC-003A corpus is one
+car family on one layout without independent timing or position, so these
+recordings are planned for the rig sessions:
+
+- **Closed circuits:** at least two circuits other than the Nordschleife
+  Touristenfahrten layout (one short, one with long constant-radius arcs),
+  several complete laps each, plus out/in laps and a session with a reset.
+- **Vehicles:** at least three cars of different classes on the same
+  circuit, so car identity, compatibility refusal and per-car references
+  can be checked.
+- **Controlled manoeuvres** (TELEMETRY-SEMANTICS §8): stationary, pit
+  limiter, full steering lock both ways, known gear changes, sustained
+  one-direction corners, kerb strike on one wheel, explicit ABS/TC state
+  changes.
+- **Independent references:** in-game lap timing and, where the native
+  ABI provides it, world position, recorded in the same session as the
+  MoTeC export, so that interval classes can become `verified` and
+  alignment error can be measured against position (SPEC-003 R03
+  consistency targets do not replace this).
+- **Synchronized capture:** native raw recording (`simtel raw-record`)
+  and the MoTeC export of the same runs, for unit/sign verification.

@@ -1,0 +1,496 @@
+# SPEC-003B evidence — reference engine and comparison (v0.0.3 candidate)
+
+Status: **candidate, awaiting independent acceptance review.** Not merged,
+not tagged, not released. Replay-only.
+
+Branch: `spec-003/reference-engine`, created from the reviewed SPEC-003A
+research commit `b591f7e`. The owner accepted SPEC-003A (A01-A08 as
+completed research; "this acceptance does not imply validation of
+real-world track position, lap boundaries or timing") and authorized
+SPEC-003B with the revision-2 overlay (owner decisions 1-6 in
+`prompts/IMPLEMENT-003B.md`). Candidate commit and CI run: §10.
+
+Legend: **PASS** verified by the named test or command with the recorded
+result; **FAIL** does not meet the requirement (stated, not relaxed);
+**PARTIAL** part verified, rest listed; **DEFERRED** out of scope with the
+owner's approval; **BLOCKED** cannot be verified here. A green CI run alone
+is not counted.
+
+Synthetic results are accuracy against exact ground truth on a synthetic
+model; they do not verify real track position. Real-data results are
+consistency checks without ground truth.
+
+## 1. Host, inputs, rule versions
+
+| Item | Value |
+|---|---|
+| Host | think3: Intel i7-6600U (2 cores / 4 threads), 19 GiB RAM, Linux 7.0.0-44 |
+| Toolchain | rustc 1.94.0; Node 22.24.0; Playwright 1.65.2 Chromium headless shell |
+| Build | `SIMTEL_REQUIRE_WEB=1 cargo build --release -p telemetry-cli -j4` |
+| Resource policy | at most 4 build jobs; private SPEC-003B data (stores, logs, bench, soak) 1.3 GiB outside the repository; no sudo, no system changes |
+| Rule versions | `odometer-1`, `curvature-1`, `anchors-1` (incl. amendment 1, §3.1), `align-1`, `laps-1`, `overlap-1`, `metrics-1`, `roles-1`; reference identity `ref-identity-1`; report `simtel-comparison-1`; catalog 2; protocol 2 + 1 |
+
+Synthetic fixtures (public, deterministic): `simtel synth-ld --profile
+laps` (four laps of a 5,217.5 m synthetic circuit with LDX markers, the
+research perturbations in lap 2, slower corners in lap 3, a respawn in lap
+4; session `s-942a377b70c34a33`) and `--profile laps-alt` (four further
+laps, other lines and noise). Research tracks: `make_track(true, 2, 12,
+300)` (5,217.5 m) and `make_track(true, 7, 40, 330)` (17,127.5 m); the
+Rust port of the research model generates different tracks than the
+Python model (6.7 / 22.4 km), so numbers are not compared one to one.
+
+Real inputs (private, never committed or uploaded): the owner's 66 MoTeC
+files (42 non-empty) from `MoTec.7z`, imported with folder layout evidence
+into a private store. Only session IDs (hash prefixes) and aggregates
+appear here; file names, paths and personal metadata are withheld.
+
+## 2. Commands (candidate)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | clean |
+| `cargo test --workspace --locked` | all passed (§10 counts) |
+| `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked` | clean |
+| `cargo deny check` (local, offline) | bans, licenses, sources ok; no new third-party crate |
+| `npm run check`, `npm run lint`, `npm test`, `npm run build` (web) | clean; 79 vitest tests |
+| `npx playwright test --project chromium` | §8 |
+| `research: python -m unittest discover -s tests` (numpy 2.4.6, venv) | 28 tests OK (CI job `research`) |
+| `SIMTEL_V002_BIN=<released v0.0.2 binary> cargo test -p telemetry-storage --test migration` | 9 passed incl. legacy refusal |
+| `SIMTEL_R03_STORE=<private store> cargo test --release -p telemetry-reference --test r03_real -- --nocapture` | §5 |
+
+## 3. Design deviations recorded for the review
+
+### 3.1 ADR-0006 amendment 1: localization guard
+
+A generated-track sweep (199 closed tracks, S07 settings) found anchored
+errors of 17.7 m and 24.4 m with the accepted parameters: on a long
+constant-radius arc (about 570 m) the ±150 m correlation window is
+featureless and the refinement slid 38 m. A refinement whose correlation
+peak is flat (any shift >= 10 m away within 0.002 of the best) or at the
+edge of the ±40 m range is now rejected. After the guard the worst
+anchored error over the 199 tracks is 3.10 m (worst RMS 1.18 m); the R01
+fixture results are unchanged. An evaluated alternative (keep the centroid
+pair for flat peaks, `loc_centroid_fallback`, default off) gave 3.45 m /
+1.26 m on the sweep and no change on the real pairs (the flat windows also
+fail the 0.9 correlation at zero shift). Details: ADR-0006 amendment 1.
+
+### 3.2 Offline fold per run
+
+On the real corpus an interval ending at a boundary that coincides with a
+SPEED sample (file-end boundaries) lost its final point to the next run's
+start point in the fold, so the offline interval delta read 0. Offline
+results now fold only the interval's run; a regression test covers it.
+
+### 3.3 Relation and statistics pool
+
+Layout statistics (limiter speed, median closed distance) use family
+representatives (ADR-0005 §4); the research pooled every closed candidate
+including duplicates. On the corpus the median is 20,705.8 m (research
+20,710.4 m); no class changes.
+
+### 3.4 Prefix rebuild memory (found by the first 30-minute soak)
+
+The first soak (fixed build in §7) failed its RSS criterion: 148.8 MiB at
+the end of the warm-up, 377.1 MiB after 30 minutes, stepping up at seeks,
+selection changes and session switches. Cause: the prefix rebuild
+collected every emitted point and correction of up to 1,200 s of replay
+for four references (several hundred MB transiently) before folding it,
+and the allocator kept the high-water mark. Fixed: the prefix is streamed
+in 2 s chunks straight into the bounded history, history points are
+stored compactly (48 instead of about 120 bytes) and the history buffers
+are reused across rebuilds. A targeted stress run (seek every 5 s,
+selection change every 15 s, 60 rebuilds in 4 min, real session, 4
+references): peak RSS 205.6 MiB before, 148.3 MiB after chunking, 131.2
+MiB after the compact history (plateau 121-128 MiB). A rebuild holds the
+hub lock for up to 153 ms on the longest prefixes (seeks only).
+
+### 3.5 Allocator retention (found by the second 30-minute soak)
+
+The second soak (chunked rebuild, compact history) still failed: 149.8
+MiB after the warm-up, 236.0 MiB final, 259.0 MiB maximum (limit 172.3).
+RSS stepped up at selection changes and session switches and levelled off
+at 230-255 MiB after about 15 minutes. Targeted stress runs did not show
+growth in the live data: API polling (references and analysis every 2 s,
+3 min) +3 MiB; session switch every 15 s for 4 min oscillating between 66
+and 117 MiB. The cause is glibc retaining freed memory: large, short-lived
+buffers (reference preparation, prefix rebuilds) are freed on different
+blocking workers, so they stay in per-thread arenas, and glibc raises its
+mmap threshold after large frees. Same harness, 13 minutes, same store and
+4 references:
+
+| Allocator setting | start | after 5 min warm-up | final | max after warm-up |
+|---|---|---|---|---|
+| glibc default (second soak, values up to 13 min) | 106.4 | 149.8 | 232.9 | 232.9 |
+| `MALLOC_MMAP_THRESHOLD_=131072` | 103.4 | 125.0 | 154.4 | 157.0 |
+| `MALLOC_ARENA_MAX=2` + `MALLOC_MMAP_THRESHOLD_=131072` | 104.6 | 123.9 | 131.4 | 140.1 |
+| mimalloc 0.1.52 as global allocator | 152.9 | 161.5 | 182.9 | 220.4 |
+
+(MiB.) mimalloc was rejected (higher baseline and peaks). With the two
+glibc parameters alone, the third 30-minute soak still missed the target
+narrowly (warm-up 117.4, final 143.0, limit 137.4 MiB): RSS no longer
+stepped up for good but drifted between 127 and 143 MiB, consistent with
+freed chunks inside the arenas not being returned (the trim below removed
+the drift). Fix in the candidate
+(`crates/telemetry-server/src/memory.rs`, Linux glibc only, reviewed FFI):
+`simtel serve` sets `M_MMAP_THRESHOLD` = 128 KiB and `M_ARENA_MAX` = 2 with
+`mallopt` before its runtime starts (operator environment variables of the
+same name take precedence), and calls `malloc_trim(0)` on the blocking
+worker after every comparison reload (selection change, session switch),
+outside the hub lock. The fourth soak (§7) met the target. Windows keeps its
+system heap; its retention behaviour was not measured (§11).
+
+Two further changes from the same investigation: the
+comparison installation after a session switch runs on a blocking worker
+together with the preparation (it rebuilds the prefix), and reference
+validation for the server and `/api/v2/references` reads catalog metadata
+once for all references instead of loading the session data per reference
+(API latency median 727 to 241 ms in the polling stress run).
+
+## 4. Gates R01-R10
+
+| Gate | Disposition | Evidence |
+|---|---|---|
+| R01 Numerical correctness | **PASS** | §4.1 |
+| R02 Failure modes | **PASS** | §4.2 |
+| R03 Real corpus | **PARTIAL** (anchor-count sub-target FAIL on 1 of 15 pairs) | §5 |
+| R04 UI and report | **PASS** (Chromium; WebKit smoke in CI) | §8 |
+| R05 Performance | **PASS** with one recorded exceedance at 10x (bandwidth) | §6, §7 |
+| R06 Causality | **PASS** | §4.3 |
+| R07 Data lifecycle | **PASS** | §4.4 |
+| R08 Protocol/security | **PASS** | §4.5 |
+| R09 Semantic integrity | **PASS** | §4.6 |
+| R10 Engineering | see §10 | §9, §10 |
+
+### 4.1 R01 numerical correctness (`crates/telemetry-analysis/tests/r01_numerical.rs`)
+
+| Check | Result |
+|---|---|
+| Identical interval: max |delta| over anchored points | 7.1e-15 s (6,014 points, 5.2 km track); 2.7e-15 s (19,566 points, 17.1 km) — limit 1 ms |
+| Known offsets and sign (slower corners): final delta vs true lap-time difference | 0.7428 vs 0.7428 s; 0.9096 vs 0.9096 s; delta error along the lap RMS < 0.0001 s, max <= 0.0001 s; swapped roles give the negated value |
+| S07 combined realistic, anchored RMS / max | 0.610 / 1.520 m (11/12 anchors); 0.629 / 1.424 m (39/40) — limit RMS < 1 m |
+| S02 phase recovery, max error (three offset/phase pairs) | <= 0.0017 m — limit 0.5 m |
+| Native interpolation and precision | odometer: trapezoid between native SPEED samples (step <= 0.1 s, bridge <= 1 s flagged); reference lookups linear between native reference samples; arithmetic in f64, results checked finite; wire floats f32 (documented in PROTOCOL-003) |
+
+### 4.2 R02 failure modes (`tests/r02_failure_modes.rs`, `tests/intervals.rs`, service and server tests)
+
+| Case | Result |
+|---|---|
+| Different/variable rates (50/10 Hz vs 60/20 Hz) | S07 anchored RMS 0.604 / 0.645 m, coverage 1.0 |
+| Missing yaw | no anchors; live provisional output never beyond the 300 m horizon; beyond it unavailable |
+| Repeated (conflicting) timestamps | rejected and counted; final result bit-identical to the clean run |
+| Invalid units | roles refuse unaccepted source units with a reason (`roles::resolve`); the comparison then refuses (no SPEED) |
+| Reverse gear, fuel reset (respawn) | run breaks with `reverse` / `reset`; nothing after the break is available until the next comparable boundary; no end pair |
+| Stationary current (15 s stop) | final delta 15.000 s; anchored RMS 0.128 m |
+| Stationary reference (10 s stop) | `time_at` on the plateau returns `reference_stationary` (delta withheld); delta across the plateau drops by 10.000 s |
+| Gaps | 3 s gap: run break `gap`, then unavailable; 0.8 s gap: bridged, flagged on 1 point, anchored RMS 0.020 m |
+| Sparse anchors (2.4 km straight) | 3,493 live points unavailable beyond the horizon; max provisional scale 12.0 m; corrections <= 2,678 points; final RMS 0.398 m |
+| Repeated identical corners | max error 1.855 m (no wrong association) |
+| Off-track / pit-lane-like detour (+60 m) | 5 rejections; worst anchored error 0.00 m |
+| Partial recording (60 %), invalid end 60 m early | no end pair; nothing anchored beyond the horizon after the last pair |
+| Timing-domain, layout, car, direction, simulator mismatch | each refused with its reason (`compatibility_refuses_…`); layout re-assignment orphans references (`import_index_classify_reference_compare_report`) |
+| S03 event differences | worst error 0.001 m (5.2 km) and 0.002 m (17.1 km) over 55 / 185 compared events; all perturbed events (> 10 m) directional — limit 2 m |
+| Wrong 80 m association, negative control | research negative-control parameters (plateau locator, correlation 0.8, no guards) on generated tracks 66 and 152: max 93.0 / 81.9 m; accepted parameters 1.87 / 2.79 m |
+| Held-out tracks (never used for tuning) | 9.2 km: RMS 0.549 m; 10.2 km: 0.726 m; 8.4 km point-to-point: 0.744 m; sweep of 30 tracks (seeds 200-229): worst RMS 1.170 m, worst max 2.937 m |
+| Interval classes | consistent laps, interrupted respawn lap, partial/inconsistent edges, reverse, gaps, < 3 closed candidates fail closed; `verified` never produced |
+
+### 4.3 R06 causality (`tests/r06_causality.rs`, server `tests/comparison.rs`)
+
+| Check | Result |
+|---|---|
+| Prefix invariance: altered future (speed x1.07, mirrored yaw, fuel reset 2 s later, end boundary moved) at 11 cut points, two references | every event emitted up to the cut identical; no point beyond the cut |
+| Leaky-driver negative control (0.5 s lookahead) | detected at 11/11 cuts |
+| First-anchor / confirmation delay | 194.1-201.9 m after the anchor (never at the apex) |
+| Provisional range | live provisional scale <= 3 + 0.03 x 300 m |
+| Revisions | strictly +1 per slot and run, <= 4,096 points, inside their run; never across a reset |
+| Offline = final replay | final points equal an independent recomputation from the final pairs (max |du| 0.0); server engine advanced in 16.7 ms, 333 ms and 1.7 s clock steps gives bit-identical u and delta to the offline comparison on the common domain |
+| 0.1x / 1x / 10x, pause | chunking the stream at 1.67 ms, 16.7 ms and 167 ms of source time per tick with empty pause calls: identical events |
+| Seek | rebuild from the run start (prefix) gives the continuous run's later events exactly; server: after a seek, `comparison_state` then `comparison_snapshot` (> 100 prefix points, none after the target) then frames of the new epoch, nothing stale after the new state |
+| Stale / duplicate / reordered corrections | ignored by the fold (Rust) and the client store (TypeScript) |
+| Overlays independent | 4-reference comparator slot k equals the single-reference run |
+| Reconnect | a (re)connecting v2 client receives state + snapshots before frames (`negotiation_v1_unchanged_and_v2_comparison_stream`) |
+
+### 4.4 R07 data lifecycle (`crates/telemetry-storage/tests/migration.rs`, service tests)
+
+Fixture: a real catalog-1 store written by the **released v0.0.2
+binary** (sha256 `b99127d4…`) from synthetic data (two-file exception in
+`.gitignore`; provenance in the fixture README).
+
+| Check | Result |
+|---|---|
+| v1 refused for writing, compatibility reads | `NeedsMigration` naming `simtel migrate`; list/load/verify work read-only; v2 calls `NotMigrated`; no row or file changes |
+| Interrupted migration | fault before commit: still v1, no v2 table; re-run migrates |
+| Idempotence, backup, raw data | `already_current`; backup restores as v1 with identical rows; v1 rows and the data file SHA-256 unchanged |
+| Writer lock / readers | migration waits for the lock (`Locked` after the timeout); an open compatibility reader keeps reading |
+| Old writer | released v0.0.2 `import` and `list` refuse ("catalog version 2"), catalog SHA-256 unchanged |
+| Identity, invalidation | deterministic reference IDs; re-creation idempotent; layout re-assignment orphans with "identity inputs changed: layout"; per car/layout versions |
+| Cache | checksummed, version/key checked, LRU bound respected, corruption detected and replaced, clear removes cache files only; offline payload identical cold vs warm (real data) |
+| Duplicates, overlap, overrides | partial overlap found (12,201 samples), family representative = longest member, split/undo audited; re-import from a folder adds folder evidence once |
+
+### 4.5 R08 protocol and security (server `tests/comparison.rs`, existing SPEC-002 suite)
+
+Negotiation [2, 1]; v1 client unchanged (version-1 frames, no comparison
+messages); comparison on protocol 1 closes 4400; v2 frames version 2;
+comparison frames <= 16 points per slot and of the announced generation;
+correction revisions increase. LAN: anonymous v2 access 401; viewer reads,
+no mutations (403); operator needs CSRF; stale selection epoch 409; layout
+assignment needs `confirm`; malformed/malicious bodies (path-like IDs,
+bad interval keys, empty or > 4 references, unknown fields) 400;
+concurrent offline comparisons limited (`[429, 429, 200, 429]`); responses
+contain no paths or file names; retire and selection appear in the audit
+log. Golden v2 vectors decode identically in Rust and TypeScript, invalid
+vectors are rejected with the same error codes. All SPEC-002 server tests
+pass unchanged (security, slow clients, shutdown bound, closing
+handshake); Windows CI runs them.
+
+### 4.6 R09 semantic integrity
+
+No PB, valid-lap or Bridge-to-Gantry wording (formatter test and e2e text
+checks); `verified` never produced; every report carries caveats
+("anchored … not a verified track position", "timing is unverified",
+heuristic scales are not confidence intervals); G units: no conversion,
+rule `acevo-motec-g-1` only for a user-asserted AC EVO simulator (server
+test, e2e labels); all-zero surface temperatures flagged per channel and
+session, not globally (server test); ABS/TC remain "intervention active"
+(unchanged SPEC-002 labels); channel provenance and rule versions in every
+report; formatter tests cover unselected, unavailable, stale, provisional,
+anchored, normalized and distance-only states.
+
+## 5. R03 real corpus (private data; aggregates only)
+
+**Classification and deduplication — PASS (reproduces SPEC-003A).** All
+66 files imported (42 non-empty indexed, 24 header-only `not-evaluated`).
+Relations: 38 prefix and 2 identical-data pairs; 6 families with members
+identical to the research; 27 unique-driving recordings. Over the 27
+family representatives: 45 intervals — 6 consistent, 3 inconsistent, 21
+interrupted, 15 partial — identical counts to the research, and the same
+six consistent BMW intervals with identical distances (20,693.7-20,717.5
+m) and durations (436.74-453.31 s). LAP_BEACON all zero. Layout evidence
+from folder names: two layouts, agreed.
+
+**15 pairs of the six consistent intervals** (`r03_real.rs`; targets are
+consistency regression targets, not accuracy):
+
+| Metric | Result | Target | Disposition |
+|---|---|---|---|
+| matched anchors per pair | 59-72 (median 65); **one pair 59** | >= 60 | **FAIL** (1/15) |
+| leave-one-anchor-out RMS | 2.68-3.98 m (max of maxima 17.9 m) | <= 5 m | PASS (15/15) |
+| normalized vs anchored RMS | 2.82-5.19 m | <= 6 m | PASS (15/15) |
+| end pair / anchored coverage | accepted / 1.0000 in all pairs | — | — |
+| interval delta = duration difference | all pairs within 0.05 s | — | PASS |
+| loaded reference arrays (6 references: time, distance, speed, curvature, anchors, unknown spans, 5 role traces; `ReferenceLap::bytes`) | 1,337,400-1,386,528 B (1.28-1.32 MiB) | <= 2 MiB | PASS |
+
+Research reference (`d_align_real.json`): anchors 63-77 (median 71), LOAO
+RMS max 3.98 m, normalized-vs-anchored max 5.18 m. The causal engine
+matches fewer anchors: candidate search at scale 1.0 (causal; research
+used the offline length ratio), confirmation constraints, and the
+localization guard rejecting 7-20 flat-peak matches per pair that the
+research accepted. The failing pair (reference `6e572d0a…`, current
+`6690a7b5…`) rejected 35 candidates (17 flat, 12 low correlation, 2
+spacing, 4 window). The target is not relaxed; the rejected matches are
+not accepted to reach it.
+
+Live (causal) availability on the real pairs before correction: 33.6-38.1
+% of the lap's points; engine cost 1.0-1.8 µs per current sample for a
+full lap including corrections (max correction 3,115 points; none
+truncated).
+
+## 6. R05 performance (private real session `s-8f5e94f2564d4b48`, 2,293 s, 78 channels; release build)
+
+### Server fan-out, 3 healthy + 1 slow client, 60 s after 3 s warm-up
+
+Final candidate binary (allocator settings of §3.5), 2026-12-17 02:05-02:11.
+The first measurement on the pre-fix binary is kept privately; it differed
+only in memory (RSS max 92.3 / 103.9 / 103.8 / 103.8 / 121.2 MiB) and by up
+to 2.6 percentage points CPU.
+
+| Run | Server CPU (one core) | RSS max | fps / client | interval p95 | ingest→receive p95 | Mbit/s / client |
+|---|---|---|---|---|---|---|
+| baseline, no selection, v1 clients, Drive 60 Hz | 10.71 % | 86.0 MiB | 60.0 | 17.9 ms | 17.3 ms | 0.086 |
+| 4 references, v2 + comparison, Drive 60 Hz | 12.09 % | 98.2 MiB | 60.02 | 18.1 ms | 17.3 ms | 0.177 (comparison 0.091) |
+| 4 references, Engineer 60 Hz | 12.36 % | 98.3 MiB | 60.0 | 18.2 ms | 18.5 ms | 0.577 |
+| 4 references, Drive 30 Hz | 10.66 % | 98.1 MiB | 30.01 | 34.7 ms | 34.0 ms | 0.133 |
+| 4 references, Engineer 60 Hz, **10x** | 29.62 % | 105.3 MiB | 60.0 | 18.2 ms | 19.0 ms | **4.384** (comparison 1.93) |
+
+Idle server 0.5 % CPU, 8.0 MiB. Slow clients isolated (no error);
+shutdown 0.015-0.032 s, exit 0. Comparison engine at 10x: 249
+corrections in 60 s (largest 3,116 points, thinned to <= 1,024 on the
+wire), 1.36 s engine time over 50,578 advances; rebuilds <= 22 µs.
+
+Assessment: CPU <= 50 % of one core, RSS <= 150 MiB, p95 latency <= 100
+ms and >= 50 fps hold in every run. The incremental cost of four
+references at 1x is +1.4 % CPU, +12.2 MiB RSS, +0.091 Mbit/s per client.
+**Recorded exceedance:** at 10x the per-client bandwidth is 4.4 Mbit/s
+(above the SPEC-002 "typical" 1 Mbit/s, which refers to 1x; SPEC-002's own
+10x Engineer run was also above it); the comparison share at 10x is 1.93
+Mbit/s, dominated by corrections. Caveat: the first 60 s of this session
+contain no accepted anchor at 1x, so the 1x runs carry no corrections; the
+10x runs and the soak (seeks across the session) do.
+
+### Browser (headless Chromium, 60 Hz subscription, 60 s after 5 s warm-up)
+
+Final candidate build (dashboard and release binary of the commit in §10),
+4 references selected, `scripts/bench-browser.mjs`, 2026-12-17.
+
+| Run | fps | frame p95 | long frames (> 50 ms) | ingest→render p50 / p95 | JS heap at end |
+|---|---|---|---|---|---|
+| Compare 1280×800, 1x | 60.0 | 16.7 ms | 0 | 27.5 / 29.7 ms | 25.5 MB |
+| Compare 1920×1080, 1x | 60.0 | 16.7 ms | 0 | 29.1 / 32.4 ms | 5.3 MB |
+| Compare 1920×1080, 10x | 58.4 | 16.8 ms | 0 | 17.7 / 34.6 ms | 33.6 MB |
+| Drive 1280×800, 10x | 60.0 | 16.8 ms | 0 | 24.2 / 25.2 ms | 32.8 MB |
+
+All runs: 0 sequence gaps, 0 reconnects, 0 page errors. Targets (>= 50
+fps, p95 ingest→render <= 100 ms) are met.
+
+The first 10x Compare run reached only 29.5 fps (89 long frames): the
+trace widget scanned the whole run history, copied it per revised span
+and stroked every segment separately each frame. Fixed (window-bounded
+scan, binary search, one path per style run); the first measurement after
+the fix was 58.9 fps.
+
+### Offline and reference timings (CLI, release, real data)
+
+| Operation | Time |
+|---|---|
+| reference create (cache cold, incl. classification of the layout's representatives) | 0.49 s |
+| reference create (facts cached) | 0.14 s |
+| offline comparison + export of a 453 s interval against 4 references, cache cold / warm | 1.68 / 1.19 s (payloads identical); outputs 0.69 MB JSON, 11.9 MB CSV traces, 0.14 MB CSV events |
+| `intervals` (all 66 sessions, warm) | 0.40 s |
+| `reference validate` (6 references) | 0.86 s |
+| `analyze` (index + facts, all 66 sessions) | 42.4 s |
+| reference arrays per ~20.7 km lap | 1.28-1.32 MiB (§5) |
+
+## 7. Soak (30 min)
+
+**Build:** release binary of the candidate code with the allocator settings
+of §3.5 and the dashboard rebuilt from the candidate sources
+(`SIMTEL_REQUIRE_WEB=1`). Local, think3, 2026-12-17 01:34-02:05, 30.5 min.
+Real session `s-8f5e94f2564d4b48`, private v2 store with four selected
+references (the R05 set).
+
+```text
+python3 scripts/soak-serve.py --bin target/release/simtel --store <private store> \
+    --session s-8f5e94f2564d4b48 --minutes 30 --warmup-minutes 5 \
+    --import-ld <second real LD> --comparison --refs <4 reference ids> \
+    --json <private>/soak-serve.json --url-file <private>
+node scripts/soak-browser.mjs --url-file <private> --minutes 29 --json <private>/soak-browser.json
+```
+
+Both exit 0. Load during the run: 2 healthy WebSocket clients at 60 Hz (28
+and 5 channels) with the comparison stream for the whole run; 1 slow
+client (2 KiB receive buffer, never reads); 1 headless Chromium dashboard
+at 1280×800 cycling Engineer → Analysis → Compare → a user copy every 30 s
+and editing the user copy every 2 min; a churn client every minute (10 s,
+alternately clean and abrupt close), 29 clients; a seek every 2 min (15);
+a reference selection change every 3 min, alternating 4 and 3 references
+(10); a CLI import of a second real recording while serving at 151 s; a
+switch to that session and back every 5 min (6 pairs).
+
+**Server** (sampled every second from `/proc`):
+
+| Metric | Result | Target |
+|---|---|---|
+| RSS start / end of 5-min warm-up / final / max after warm-up | 103.4 / 119.9 / 123.9 / 128.3 MiB | final ≤ warm-up + max(20 MiB, 15 %) = 139.9 MiB: **met**; ≤ 150 MiB (R05): **met** |
+| CPU, mean over the run | 7.55 % of one core | ≤ 50 %: **met** |
+| Healthy clients | 109,361 and 109,363 frames, 59.68 fps, 0 frames replaced, reliable high-water 8, no error; comparison stream active, 495 corrections, 777/778 reliable messages | ≥ 90 % of 60 Hz: **met** |
+| Slow client | dropped by the 5 s write timeout: `write_timeouts` 1, `slow_disconnects` 0 | counted |
+| Churn clients | 29, 0 errors, ≥ 552 frames each | — |
+| Seeks / selections / switches | 15 seeks accepted; 10 selections HTTP 200; 6 switches and 6 switch-backs, every request HTTP 200 | — |
+| CLI import while serving | exit 0, 0.5 s; second session found by the running server | — |
+| Control rejects / clients rejected / source reconnects / stop timeouts / incoming throttled | 0 / 0 / 0 / 0 / 0 | — |
+| Shutdown | 0.067 s, exit 0 | ≤ 5 s: **met** |
+
+**Browser** (headless Chromium, sampled every 30 s, 58 samples):
+
+| Metric | Result |
+|---|---|
+| JS heap | 17.0 MB at warm-up end, max 36.2 MB after warm-up, 12.1 MB final; oscillates 8.9-36.2 MB with garbage collection, no upward trend |
+| DOM nodes per profile (min-max) | Engineer 291, Analysis 269-458, Compare 146-173, user copy 298-306 |
+| Rings / ring samples | at most 28 rings and 91,975 samples |
+| Frames received | 104,047 in 1,743 s (59.7/s) |
+| Layout edits | 14 of 14 saved; user profiles stayed at 1 |
+| Reconnects / page errors / long frames (> 50 ms) | 0 / 0 / 6 |
+
+Result: **PASS** (fourth run). Earlier runs on earlier candidate builds,
+kept privately and summarised here because each changed the code:
+
+| Run | Build difference | Warm-up / final / max (MiB) | Limit | Result |
+|---|---|---|---|---|
+| 1 | prefix rebuild collected the whole prefix | 148.8 / 377.1 / 377.1 | 171.1 | FAIL (§3.4) |
+| 2 | chunked rebuild, compact history | 149.8 / 236.0 / 259.0 | 172.3 | FAIL (§3.5) |
+| 3 | + glibc `mallopt` parameters | 117.4 / 143.0 / 143.1 | 137.4 | FAIL (§3.5) |
+| 4 | + `malloc_trim` after comparison reloads | 119.9 / 123.9 / 128.3 | 139.9 | PASS |
+
+The soak harness was corrected between run 3 and run 4: no churn client
+starts in the last 15 s, and churn clients are joined before the server is
+stopped (a 13-minute diagnostic run had reported one churn error from a
+client still connected at shutdown).
+
+## 8. Browser tests and screenshots
+
+| Command (from `web/`) | Result |
+|---|---|
+| `npm run check` | 0 errors, 0 warnings (357 files) |
+| `npm run lint` | exit 0 |
+| `npx vitest run` | 79 passed (7 files) |
+| `npm run build` | exit 0 |
+| `npx playwright test --project=chromium --trace off` (debug binary, `SIMTEL_REQUIRE_WEB=1`) | 70 passed, 1 skipped (the private real-data spec without `SIMTEL_REAL_STORE`) |
+| same, `tests/e2e/reference.spec.ts` only | 16 passed |
+| `SIMTEL_REAL_STORE=<copy of the private R05 store> SIMTEL_REAL_SHOTS=<private> npx playwright test --project=chromium tests/e2e/real.spec.ts` | 1 passed (66 real sessions: catalog paging, operator controls, independent viewer, seek, freeze, presets, source switch) |
+
+WebKit smoke runs in CI. The reference spec covers: the Compare preset
+with a primary and three overlays (delta, traces, state badges, keyboard
+access to the state details, the linked trace cursor), the offline event
+table and its export round trip (JSON format, 4 slots, caveats, CSV
+header, no paths or file names in the exports), partial inspection as a
+separate comparison type with refusal reasons, migration of a legacy
+profile with the v1 delta placeholder, an operator selection followed by
+a viewer, G-G without the simulator assertion (source unit unconverted),
+and Compare and Drive screenshots at 800×480, 1280×800, 1920×1080,
+2560×1440 and 480×800 portrait, DPR 1 and 2.
+
+Found by reviewing the screenshots and the private real-data run, fixed
+before the numbers above:
+* The delta widget let its overlay rows be pushed out of the widget by the
+  primary value (third overlay cut at 1280×800 in Compare and at 800×480
+  in Drive with the control strip open). Overlay rows now keep their
+  height, the primary value scales down, and short widgets show the
+  overlays on one line (provisional values italic, unavailable ones a dash).
+* The interval table's "Why" column was squeezed out of the narrow
+  References sidebar; the reason is now a full-width line under each
+  interval.
+* The private real-data spec assumed every session fits on one catalog page
+  (SPEC-002 store: 2 sessions; now 66, paged at 50) and selected "the first
+  other session". It now pages through the catalog and selects sessions by
+  id (`data-session-id` on catalog items).
+
+Screenshots: `docs/evidence/screenshots/spec-003b/` (21 PNG, synthetic
+`laps` / `laps-alt` sessions, Chromium, curated losslessly with
+`scripts/curate-screenshots.py`). Real-data screenshots stay private.
+
+## 9. Privacy and license audit
+
+Filled in at handoff (§9 below).
+
+## 10. Candidate commit and CI
+
+Filled in at handoff.
+
+## 11. Known limitations
+
+* No real-data accuracy claim: no position or timing ground truth exists.
+  "Anchored" is a consistency notion.
+* Live availability before correction: about 25 % of synthetic laps and
+  34-38 % of real laps carry a live value; the horizon stays at the
+  specified 300 m (ADR-0006 amendment 1 records the measured provisional
+  error for an owner decision).
+* R03 anchor-count sub-target missed on one pair (59 < 60).
+* 10x bandwidth above the 1x "typical" figure.
+* The soak and the server benchmarks ran on Linux (glibc, with the
+  allocator settings of §3.5). Server memory behaviour on Windows (system
+  heap, no tuning) was not measured; Windows CI runs the test suites only.
+* Partial-inspection references are offline only (refused in the live
+  comparison by design).
+* Native AC EVO, MoTeC i2 timing validation, physical tablet/Wi-Fi tests,
+  controlled unit/sign verification and in-game performance remain
+  deferred (SPEC-005); no claim is made about them.

@@ -5,15 +5,14 @@ replay recordings, with a live dashboard and coaching to follow. No cloud
 service, account or external API is required. License: **Apache-2.0** (see
 `LICENSE`).
 
-**Status: v0.0.1 (SPEC-001) — replay-only pre-release.** Binaries for Linux
-and Windows x86_64 with checksums: GitHub release `v0.0.1`. Release notes and
-limitations: `docs/releases/v0.0.1.md`. MoTeC LD/LDX
-import, durable local storage (safe for concurrent processes) and
-deterministic replay work on Linux and Windows (CI) and have been checked
-against the owner's real recordings on Linux. There is no server or dashboard
-yet (SPEC-002). Native Assetto Corsa EVO integration is **not** verified; it is
-deferred to SPEC-005. See `STATE.md`, `ARCHITECTURE.md` (implementation
-status) and `docs/evidence/SPEC-001.md`.
+**Status:** v0.0.2 (SPEC-002, replay-only server and dashboard) is the
+published pre-release. The SPEC-003B reference engine (manual references,
+estimated delta, traces and event comparison during replay and offline) is
+an unreleased **candidate** on branch `spec-003/reference-engine`,
+awaiting independent acceptance review (`docs/evidence/SPEC-003B.md`).
+Everything is replay-only: native Assetto Corsa EVO integration is **not**
+verified (SPEC-005), and no timing or track position is verified against
+an independent source. See `STATE.md` and `ARCHITECTURE.md`.
 
 ## Build and try (synthetic data)
 
@@ -24,6 +23,18 @@ $B synth-ld --out $S/demo.ld                    # deterministic SYNTHETIC fixtur
 $B import $S/demo.ld --store $S/store
 $B inspect s-7a91e36555856997 --store $S/store
 $B replay  s-7a91e36555856997 --store $S/store --speed 10
+```
+
+Reference comparison on synthetic laps (candidate branch):
+
+```sh
+mkdir -p "$S/in/Synthetic GT/Synthetic Circuit"
+$B synth-ld --profile laps --out "$S/in/Synthetic GT/Synthetic Circuit/laps.ld"
+$B import "$S/in/Synthetic GT/Synthetic Circuit/laps.ld" --store $S/st --layout-from-folder
+$B intervals --store $S/st                         # pick a consistent interval key
+$B reference create <session> <interval> --store $S/st --label "Ref"
+$B reference select <ref> --store $S/st
+$B serve --store $S/st --session <session> --autoplay --speed 10   # Compare preset
 ```
 
 With your own MoTeC export: `simtel inventory /path/to/MoTec.7z`, then
@@ -46,7 +57,8 @@ recordings outside the repository; never commit them.
 | Evidence and gate table | `docs/evidence/SPEC-001.md` |
 | Release notes | `docs/releases/` |
 | Spec reconciliation decisions | `docs/RECONCILIATION.md` |
-| Constraints for SPEC-002/003 (not implemented) | `docs/SPEC-002-003-CONSTRAINTS.md` |
+| Constraints for SPEC-002/003 | `docs/SPEC-002-003-CONSTRAINTS.md` |
+| Reference engine: protocol 2, migration, evidence | `docs/PROTOCOL-003.md`, `docs/MIGRATION-003.md`, `docs/evidence/SPEC-003B.md` |
 | Agent rules | `AGENTS.md`, `CLAUDE.md`, `prompts/` |
 
 ## Workspace
@@ -59,4 +71,7 @@ recordings outside the repository; never commit them.
 | `telemetry-replay` | deterministic replay engine (virtual/real clock) |
 | `telemetry-inventory` | safe archive/directory inventory and extraction |
 | `telemetry-acevo` | raw shared-memory recorder contract (ABI unverified) |
+| `telemetry-analysis` | pure reference-comparison algorithms (SPEC-003B candidate) |
+| `telemetry-reference` | reference service over the store, used by CLI and server (SPEC-003B candidate) |
+| `telemetry-server` | `simtel serve`: HTTP/WebSocket server and embedded dashboard |
 | `telemetry-cli` | `simtel` executable |

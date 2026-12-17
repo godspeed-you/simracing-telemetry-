@@ -124,9 +124,16 @@ Fixed limits:
 
 The memory formula is in `docs/PROTOCOL-002.md` §7.
 
+Allocator (Linux, glibc): `simtel serve` fixes the glibc mmap threshold at
+128 KiB, limits the allocator to two arenas and trims free pages after each
+comparison reload, so memory freed after reference preparation and
+comparison rebuilds goes back to the operating system (evidence: `docs/evidence/SPEC-003B.md` §3.5). Setting
+`MALLOC_MMAP_THRESHOLD_` or `MALLOC_ARENA_MAX` in the environment overrides
+the respective value. Other platforms use their default allocator.
+
 ## 5. Store use while serving
 
-The server opens the store read-only and never holds the writer lock.
+The server reads through read-only handles and never holds the writer lock while serving. Since SPEC-003B (ADR-0005 §7) it opens a short write handle **per operation** for owner actions (layout, families, references, selection) and to cache derived results; such an operation waits at most 2 s (owner actions) or 0.2 s (cache) for the lock and otherwise reports `busy` or skips caching.
 - `simtel import` can run while the server is serving.
 - The dashboard's session browser shows new sessions after **Refresh**. No restart is needed.
 - Layout profiles live in the browser (`localStorage`) and are never written to the store.
