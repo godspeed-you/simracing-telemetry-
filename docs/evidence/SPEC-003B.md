@@ -1,7 +1,9 @@
 # SPEC-003B evidence — reference engine and comparison (v0.0.3 candidate)
 
-Status: **candidate, awaiting independent acceptance review.** Not merged,
-not tagged, not released. Replay-only.
+Status: **release-ready v0.0.3 candidate after the final phase (§12),
+awaiting independent acceptance review.** Not merged, not tagged, not
+released. Replay-only. §1-§11 record the first candidate (`2d78642`) as
+reviewed; §12 records the final phase authorized on 2026-12-17.
 
 Branch: `spec-003/reference-engine`, created from the reviewed SPEC-003A
 research commit `b591f7e`. The owner accepted SPEC-003A (A01-A08 as
@@ -160,7 +162,9 @@ once for all references instead of loading the session data per reference
 | R07 Data lifecycle | **PASS** | §4.4 |
 | R08 Protocol/security | **PASS** | §4.5 |
 | R09 Semantic integrity | **PASS** | §4.6 |
-| R10 Engineering | **PASS** (Linux and Windows CI green, CI run 49955561484) | §9, §10 |
+| R10 Engineering | **PASS** (Linux and Windows CI green, CI run 49955561484; final candidate §12.13) | §9, §10, §12.11 |
+| R11 Simplified pairing | **PASS** | §12.7 |
+| R12 Track geometry and positions | **PASS** (synthetic scope) | §12.8 |
 
 ### 4.1 R01 numerical correctness (`crates/telemetry-analysis/tests/r01_numerical.rs`)
 
@@ -568,3 +572,323 @@ browser results in §8; R03 in §5.
 * Native AC EVO, MoTeC i2 timing validation, physical tablet/Wi-Fi tests,
   controlled unit/sign verification and in-game performance remain
   deferred (SPEC-005); no claim is made about them.
+
+
+## 12. Final phase (owner authorization 2026-12-17)
+
+Scope: SPEC-003 §9 (EX-001, EX-002, CR-012 to CR-018, gates R11/R12),
+ADR-0007 amendment 1, ADR-0009, ADR-0010, ADR-0011. Starting point:
+`abd6c18` (reviewed), branch `spec-003/reference-engine`; repository,
+remote and CI state were verified before any change. All numbers below are
+from think3 (i7-6600U, 4 threads, 19 GiB) unless marked CI.
+
+### 12.1 Accepted exceptions
+
+| ID | Disposition | Original result preserved |
+|---|---|---|
+| EX-001 | Accepted by the owner. **R03 stays PARTIAL**; no threshold, guard or rejection rule was changed; the real-corpus regression reproduces the earlier numbers (§5). | 14/15 pairs >= 60 anchors, one pair 59; LOAO <= 3.98 m and normalized-vs-anchored <= 5.19 m on all 15 |
+| EX-002 | Accepted by the owner. Fidelity unchanged at 10x. | 4.384 Mbit/s per client at 10x Engineer with four references (§6); bounded queues, isolation, revisions, epochs, cancellation and shutdown hold at every speed (§12.3-§12.6, §12.9) |
+
+### 12.2 CR-012 authorization before state-dependent validation
+
+`mutate` requires an `Authorized` proof that every mutating `/api/v2`
+handler obtains first (control enabled, session + CSRF, operator role,
+command token); the geometry endpoint checks viewer access before
+validating its id. Test `unauthorized_requests_reveal_no_state`
+(anonymous, viewer and CSRF-less operator callers; current, stale and
+invalid epochs; unknown and malformed reference, session and layout ids):
+identical answers, state unchanged. Negative control: on the previous code
+an anonymous caller received `409 stale_epoch`. **PASS.**
+
+### 12.3 CR-013 comparison lifecycle
+
+Reproduced defects: prefix rebuilds under the hub lock (153 ms on the
+longest real prefixes, §3.4); preparations for the same session could
+complete in reverse order and install the older selection; a preparation
+for an earlier load of the same session id could be installed after
+switching away and back. Fixes (ADR-0007 amendment 1): numbered
+preparations, one at a time, installed only for the newest request and the
+current load; one comparison worker thread (latest job wins, cancellation
+between 2 s chunks, at most one rebuild); `preparing` state until the
+result is published under the lock with a bounded catch-up; trim outside
+the lock.
+
+Deterministic tests (`tests/lifecycle.rs`, 8): reverse completion; two
+concurrent selection requests (end state = stored selection); selection
+change plus five seeks while the worker is held (one publication, >= 5
+superseded jobs); switch away and back; retirement during preparation;
+stop/play during a rebuild; shutdown during the longest prefix rebuild;
+telemetry delivery while a rebuild waits (> 60 frames in 2 s, state
+`preparing`). Negative control: without the request/load check the
+reverse-order, switch and retirement tests fail. Updated: state ordering
+after a seek (`preparing`, then `active` + snapshots before frames).
+
+| Measurement | Result |
+|---|---|
+| hub-lock hold while publishing | max 16.4 ms (30-min soak, real data, 4 references; includes building four snapshots), 2.1 ms in the 1x real-data benchmark; previously the whole rebuild (up to 153 ms) |
+| rebuild duration (off the lock) | max 142.6 ms (soak), 69 ms (1x benchmark) |
+| catch-up under the lock | max 2 µs (1x benchmark) |
+| cancellation latency | max 1.5 ms (soak, 7 cancellations); CI stress: Linux 1.0 ms (298), Windows 1.7 ms (134) |
+| concurrent rebuilds | max 1 everywhere |
+| shutdown during a long rebuild | 7 ms (test, debug build); soak shutdown 0.016 s |
+| client delivery | healthy clients 59.75 fps over the 30-min soak with 10 selection changes, 15 seeks and 6 switch pairs; a seek shows `preparing` for the duration of its rebuild |
+
+**PASS.**
+
+### 12.4 CR-014 representative 1x benchmark with corrections
+
+Real session `s-8f5e94f2564d4b48`, consistent interval 5 (1,075.05-1,528.36
+s, 453 s) from 1,072 s, 458 s at 1x, four references, Engineer
+subscription, 3 healthy 60 Hz clients + 1 slow client, release build of
+the final code (`scripts/bench-serve.py --start-s 1072 --seconds 458
+--channels engineer --comparison`). A first run had a wrong per-second
+comparison split in the script (sorted JSON keys); totals were identical
+in the rerun shown here.
+
+| Metric | Result | Target |
+|---|---|---|
+| telemetry cadence | 60.0 fps per client, interval p95 18.2 ms | >= 50 fps |
+| ingest-to-receive | p95 17.1-17.6 ms | <= 100 ms (browser: below) |
+| bandwidth per client, average | **0.759 Mbit/s** (comparison 0.268) | <= 1 Mbit/s typical: **met** |
+| bandwidth, rolling peaks | 1 s: 2.45 Mbit/s (comparison 1.96); 5 s: 1.12 (0.63); 71-72 of 458 seconds above 1 Mbit/s, p95 of seconds 1.86 | — (recorded) |
+| corrections | 258 (33.8/min), JSON 38.6 KB median, 54.9 KB p95, 67.1 KB max; 584 points median, 1,017 max (thinned at 1,024); 10.1 MB in total; 0 out-of-order revisions | — |
+| server | CPU 12.2 % of one core, RSS 100.6-107.0 MiB, shutdown 0.064 s, slow client isolated | <= 50 %, <= 150 MiB, <= 5 s |
+| browser, Compare 1280×800, same interval | 59.9 fps, frame p95 16.8 ms, 0 long frames, ingest-to-render p50 29.9 / p95 32.9 ms, heap 23.4 MB, 0 page errors | >= 50 fps, p95 <= 100 ms |
+
+Interpretation: sustained traffic is within the typical-use budget;
+**temporary bursts exceed 1 Mbit/s** in 1-second windows (up to 2.45
+Mbit/s, about 16 % of the seconds) when a correction rewrites up to ~1,000
+history points of four slots as JSON. Their cause is the correction
+payload (already rounded to 1e-4 and thinned to 1,024 points); a binary
+correction encoding would shrink it but is a protocol change, left as an
+owner decision for a later version. **PASS** (typical average) with the
+burst behaviour recorded.
+
+### 12.5 CR-015 Windows memory and reload stress
+
+`scripts/stress-memory.py`, run by the packaging job on both targets (CI
+run of `d19a1a3`, release binaries): synthetic store (two multi-lap
+sessions, synthetic geometry, six references), 10x replay with
+comparison, positions and a 20-vehicle synthetic field, 120 cycles of
+selection change (4/3/4 other references) + three seeks (the first
+cancels the running rebuild), a session switch and back every 5th cycle,
+and a reconnecting v2 client (clean/abrupt).
+
+| | Windows (working set / peak / private MiB) | Linux (RSS / VmHWM / RssAnon MiB) |
+|---|---|---|
+| start | 12.2 / 12.2 / 3.9 | 12.1 / 12.1 / 2.0 |
+| end of warm-up (cycle 24) | 19.1 / 20.5 / 10.3 | 18.3 / 19.6 / 7.5 |
+| after 120 cycles of reloads | 16.7 / 22.1 / 9.6 | 17.0 / 20.2 / 6.2 |
+| after 5 s idle (cancelled, paused) | 16.9 / 22.1 / 9.6 | 17.0 / 20.2 / 6.2 |
+| limit / within | 39.1 / yes | 38.3 / yes |
+| operations | 120 selections, 360 seeks, 24 switches, 120 reconnects, 0 client errors | same |
+| worker | 576 jobs, 134 cancelled, 438 published, max 1 concurrent | 574 jobs, 298 cancelled, 252 published, max 1 |
+
+Private bytes fall after the reloads, so there is no sign of retained live
+objects, unbounded queues or leaks; the Windows system heap needed no
+tuning (allocator `system-default`). Differences to the private Linux
+soak: synthetic sessions of 406 s with ~16 channels instead of a 2,293 s
+real session with 78 channels, 2.4 minutes instead of 30, no browser.
+On Windows the harness stops the server with `TerminateProcess` (exit 1),
+so its shutdown time is not a graceful-shutdown measurement. A short
+synthetic CI test does not replace native Windows resource validation
+(SPEC-005). **PASS** for the CI scope.
+
+### 12.6 CR-016 allocator contract
+
+`telemetry-server::memory`: `tune_process` is the first action of `simtel
+serve`; `MALLOC_*` and `GLIBC_TUNABLES` (`glibc.malloc.mmap_threshold`,
+`glibc.malloc.arena_max`) overrides are respected; `mallopt` results are
+recorded and reported (`/api/v1/diagnostics` → `allocator`), a rejection
+warns once; `malloc_trim` runs only on the comparison worker after
+publication. Verified end to end: default `applied/applied`,
+`GLIBC_TUNABLES=glibc.malloc.arena_max=4` → `operator_override` for
+`arena_max`, `MALLOC_MMAP_THRESHOLD_` → `operator_override`; Windows CI
+reports `unsupported_target`. The SPEC-001 replay trace hash is unchanged
+with the tuned binary (CI smoke on both platforms). mimalloc was not
+reintroduced. **PASS.**
+
+### 12.7 CR-017 / R11 PIN pairing
+
+Implemented per ADR-0009: PIN mode default for loopback and private LAN
+binds; two distinct CSPRNG PINs (uniform, leading zeroes), single use,
+5-minute window, 3 failures per client, 5 per window globally, then
+locked; one critical section for check, consumption, accounting and
+session creation; local rearm from the server terminal (`pair`) or
+`simtel pairing rearm` (loopback admin listener, 256-bit token in an
+owner-only file, Origin/Cookie refused); high-entropy codes optional and
+mandatory for wildcard and non-private binds; sessions, cookies, CSRF,
+Host/Origin and TLS unchanged.
+
+| R11 requirement | Evidence |
+|---|---|
+| valid viewer/operator PIN, automatic role, distinct PINs, leading zero | unit tests `pin_selects_the_role_and_is_single_use`, `pins_are_four_digits_uniform_and_distinct`, `leading_zero_pin_pairs`; integration `pin_pairing_roles_single_use_limits_and_local_rearm` (private LAN bind) |
+| invalid PIN, single use, concurrent consumption | unit tests; 16 concurrent attempts consume a PIN once |
+| expiry; per-client and global limits; distributed guessing | `expired_window_refuses_valid_pins`, `per_client_limit_then_global_lockout_across_addresses` (lock after 5 failures from 3 addresses) |
+| local rearm, invalidation of previous PINs, sessions surviving lockout | `rearm_issues_new_pins_and_keeps_sessions`; admin listener tests (no token, wrong token, Origin, Cookie: 403; loopback only; file 0600; removed at shutdown); soak: 7 cycles of rearm, wrong PIN 401, new operator 200, PIN reuse 403, old session 200 |
+| viewer refused on operator routes; CSRF/authorization regressions | integration test; existing SPEC-002/003 suites (code mode) |
+| bind policy; optional high-entropy mode | `bind_policy_for_pins`; `high_entropy_mode_is_kept_and_rearm_refused` |
+| touch/keyboard entry, automatic submission, reconnection | e2e `pairing.spec.ts` (8 tests): keypad with correction and clear, wrong PIN, operator PIN, reload without PIN; keyboard, per-device limit, rearm via CLI; locked/expired states; LAN gate at 800×480, 1280×800, 1920×1080, 480×800 at DPR 1 and 2 (keypad fully visible); single use across devices |
+| no PINs in storage, URLs, diagnostics | integration test (diagnostics), code review (PIN only in the pair request body), security review |
+
+Guessing resistance: at most 5 guesses against 2 valid PINs per window
+(≤ 0.1 %); trade-off: a device on the network can lock pairing until a
+local rearm (existing sessions keep working). Screenshots (masked digits
+only): `docs/evidence/screenshots/spec-003b-final/pairing-*`. **R11
+PASS.**
+
+### 12.8 CR-018 / R12 track geometry and positions
+
+Implemented per ADR-0010: crate `telemetry-track` (identity, geometry
+`simtel-geometry-1`, positions, binary frame type 3, providers,
+continuity, synthetic field, overlay interfaces); server track
+preparation, opt-in `track-1` stream, geometry endpoint, `simtel track
+import|list`, `synth-ld --geometry-out`, `serve --synthetic-field`;
+dashboard `track.map` in the registry, editor and Drive preset.
+
+| R12 area | Evidence |
+|---|---|
+| data model | `telemetry-track/tests/model.rs` (7): roundtrip, content identity and versioning, layout identity separation, bounds, malformed/invalid input (12 cases, unknown fields, 8 MiB limit), open vs closed sections, multiple sections, 60-vehicle frame roundtrip, missing values, strict decoder rejections, continuity (first sample, teleport, gap, missing, time going back, reset), synthetic field only on synthetic geometry; shared golden vectors with the TypeScript decoder (`tests/vectors.rs`, `posframe.test.ts`) |
+| synthetic position accuracy | `track_synth.rs`: every 50 ms over four laps the position lies within **0.082 m** of the stored geometry (tolerance 0.5 m); the respawn teleport and the end of the 3 s dropout are the only discontinuities; stale inside the dropout with heading withheld; nothing before the first sample; no source for a non-synthetic session |
+| replay and protocol | `telemetry-server/tests/track.rs` (3): `track_state` before frames, reset frame and no old-epoch frame after a seek, pause keeps the position, geometry endpoint (immutable, 400/404), unavailable state without synthetic opponents, switch to a synthetic session, 60 vehicles (1,476-byte frames), v1 refused with 4400, no frames without opt-in, healthy 20 Hz client next to a slow one, bounded shutdown |
+| client rules | vitest `track.test.ts` (5): epoch/geometry filtering, interpolation only between continuous valid samples, teleport/stale/missing handling, bounded trails, cursor lookup without bridging gaps |
+| UI | e2e `track.spec.ts` (10): own marker at the independently computed full-track position within 1 px and drawn there (pixel colour) at DPR 1 and 2, on the synthetic line; follow view centred, zoom, keyboard toolbar; heading-up arrow pointing up; stale during the dropout; plot hover marks the map, map click pins the plot cursor; palette and editor; Drive at 800×480, 1920×1080, 2560×1440 and 480×800 without overlap; 60 vehicles; partial geometry; unavailable state without synthetic markers. Presets/editor/layout tests updated for the new Drive layout (8 widgets). Private real-data spec: real MoTeC session shows "Position data unavailable", 0 vehicles, no SYNTHETIC badge |
+| profiles | existing user profiles unchanged (legacy profile and corrupt-profile tests pass); `track.map` defaults validate; presets are templates |
+
+Performance matrix (synthetic store, release build, 3 healthy + 1 slow
+client, Drive, comparison with four references, 60 s):
+
+| Server run | CPU | RSS | position cadence / interval p95 | position bytes per frame | positions Mbit/s per client |
+|---|---|---|---|---|---|
+| no positions | 6.36 % | 16.3 MiB | — | — | — |
+| 1 vehicle, 20 Hz | 7.14 % | 16.2 MiB | 20.0/s / 51 ms | 60 | 0.010 |
+| 10 vehicles, 20 Hz | 7.19 % | 16.1 MiB | 20.0/s / 52 ms | 276 | 0.045 |
+| 60 vehicles, 20 Hz | 7.21 % | 16.2 MiB | 20.0/s / 51 ms | 1,476 | 0.236 |
+| 60 vehicles, 10 Hz | 6.86 % | 16.8 MiB | 10.0/s / 101 ms | 1,476 | 0.118 |
+| 60 vehicles, 20 Hz, 10x | 12.87 % | 17.2 MiB | 20.0/s / 52 ms | 1,476 | 0.237 |
+
+All healthy clients kept 60 fps of telemetry while data flowed; slow
+clients isolated; shutdown <= 4 ms. The 10x 60-s window outlasted the
+406-s synthetic session (ended after ~37 s), so its 37.6 fps average is
+not a cadence measurement; 40-s A/B runs give the same 56.3 fps with no,
+1 and 60 vehicles (positions do not reduce telemetry cadence). Geometry
+transfer: 25,100 bytes once per geometry id (11,619 gzip-compressed;
+1,090 points).
+
+| Browser run (Drive 1280×800) | fps | frame p95 | long frames | ingest→render p95 | heap |
+|---|---|---|---|---|---|
+| 1 vehicle | 59.9 | 16.7 ms | 0 | 30.1 ms | 27.8 MB |
+| 10 vehicles | 60.0 | 16.8 ms | 0 | 30.8 ms | 21.1 MB |
+| 60 vehicles | 59.9 | 16.7 ms | 0 | 5.7 ms | 30.1 MB |
+| 60 vehicles, 10x | 59.9 | 16.7 ms | 0 | 26.3 ms | 20.5 MB |
+| 60 vehicles, 3 browser pages | 53.2 | 33.3 ms | 6 (others 12, 17) | 23.4 ms | 40.4 MB |
+
+The three-page run puts three Chromium renderers and the server on a
+4-thread laptop; it stays >= 50 fps on the measured page but shows long
+frames, so multi-client rendering cost is host-dependent. Physical tablet
+and Wi-Fi validation remain SPEC-005. Typical single-player use (1
+vehicle) adds < 1 percentage point of server CPU and 0.01 Mbit/s per
+client. Screenshots: `docs/evidence/screenshots/spec-003b-final/map-*`.
+**R12 PASS** (synthetic scope; no native map support is claimed).
+
+### 12.9 R05 final soak (30 min, final binary)
+
+Release binary of `b4c545e` (sha256 prefix `b3dca00c406e3ac4`; later
+commits change tests and documentation only), private copy of the R05
+store plus an explicitly synthetic map session and its geometry, 2026-12-17.
+Load: real replay with four references and the comparison stream, 2
+healthy clients with comparison and positions, 1 slow client, 29 churn
+clients, 15 seeks, 10 selection changes (4/3 references), CLI import while
+serving, 6 switches to the **synthetic** map session and back (geometry
+available ↔ unavailable, synthetic positions with a 20-vehicle field,
+respawn/dropout discontinuities), 7 PIN lifecycle cycles, and the browser
+soak (Engineer → Analysis → Compare → user copy every 30 s, layout edits
+every 2 min).
+
+| Metric | Result | Target |
+|---|---|---|
+| RSS start / warm-up / final / max after warm-up | 105.2 / 106.1 / 110.7 / 129.3 MiB | final <= 126.1: **met**; <= 150: **met** |
+| CPU mean | 7.15 % | <= 50 % |
+| healthy clients | 109,448 frames, 59.75 fps, 497 corrections, 3,643 position frames (synthetic periods only), no error | >= 90 % of 60 Hz |
+| pairing cycles | 7/7: rearm 0, wrong PIN 401, new operator 200, PIN reuse 403, old session 200 | — |
+| churn / slow client | 29, 0 errors / isolated | — |
+| browser | heap 20.1 → 25.7 MB (max 40.8), 0 reconnects, 6 long frames, 14/14 edits saved, no page errors | — |
+| shutdown | 0.016 s, exit 0 | <= 5 s |
+
+Real positions were never shown: the map state was `unavailable` on the
+real session (end of run) and position frames flowed only on the
+synthetic session. **R05 PASS** (with EX-002 recorded).
+
+### 12.10 Security and privacy review
+
+Independent read-only security review of `abd6c18..HEAD`: no finding met
+the reporting bar. Checked: PIN generation, atomic accounting, lockout
+bypass by address or code path, constant-time comparison without role
+disclosure, admin listener reachability (loopback bind, token, Origin and
+Cookie refusal, file creation with O_EXCL and 0600), PINs absent from
+logs/URLs/diagnostics, session fixation, authorization order of all v2
+routes, comparison publication checks, geometry id validation and path
+handling, bounded decoders and per-client position state, v1 isolation,
+no raw-HTML sinks. Below the bar (recorded): the admin listener has no
+Host check (the token makes rebinding useless); in a store directory
+writable by other local users the admin file can be replaced (denial of
+service or fake PINs, no token disclosure); a correct PIN while the session
+table is full is not consumed.
+
+Privacy audit (real `/usr/bin/grep -a`, private pattern list): full patch
+history `b591f7e..HEAD` 66 matching lines (author/committer lines and the
+public names `MoTec.7z` / `.simracing-inputs`); tracked bytes 22 lines
+(same names); file names 0; home paths 0; no tracked file > 1 MiB added;
+new diff `abd6c18..HEAD` against LD name fragments, dates and personal
+strings 0; PNG metadata of the 26 new screenshots: none. Release archives
+of CI run 50012996118 (both targets): README mentions `MoTec.7z` (public);
+binaries contain no owner path or name (the Windows binary contains the CI
+runner's cargo registry paths). No raw telemetry, real screenshots, PINs
+or tokens are committed. License check: `cargo deny check` ok; no new
+third-party dependency.
+
+### 12.11 Final regression matrix (local, final code)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all -- --check` | clean |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | clean |
+| `cargo test --workspace --locked` | 256 passed, 0 failed, 3 ignored (evidence sweeps) |
+| `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked` | clean |
+| `cargo deny --offline check` | advisories, bans, licenses, sources ok |
+| migration tests with the released v0.0.2 binary | 9 passed |
+| R03 real corpus (`SIMTEL_R03_STORE=<copy> cargo test --release -p telemetry-reference --test r03_real`) | output identical to the §5 run (all references, all 15 pairs, worst case); exits 101 on the one pair with 59 anchors (original sub-target, EX-001); all RMS targets met |
+| web check / lint / vitest / build | clean / clean / 93 passed / ok |
+| Playwright Chromium (debug binary, embedded dashboard) | 88 passed, 1 skipped (private real-data spec) |
+| private real-data spec (copy of the R05 store) | 1 passed (incl. the unavailable map) |
+| WebKit smoke (local, user-extracted libraries) | 1 passed (Drive with the map) |
+| `scripts/smoke-release.sh target/release/simtel 0.0.3` | PASS, trace `510476702e36413b…` unchanged since SPEC-001, protocols 1 and 2 |
+
+Failed and invalid intermediate runs (all investigated, none hidden by
+retries): CR-012 and CR-013 negative controls (intended failures); three
+lifecycle test assumptions (409 for stale epochs, 429 busy, retired
+references leave the selection); one lifecycle test race (epoch read
+before the engine applied a seek); two e2e races (PIN keystrokes during a
+pending submission; COOP warning on the plain-HTTP LAN origin); an
+effect self-dependency in the map widget (`effect_update_depth_exceeded`,
+fixed); a CRLF comparison and a pause race in Windows CI; a rustdoc link
+and a fmt check in Linux CI; the CR-014 comparison split and the 10x
+window artifact described above.
+
+### 12.12 Dispositions
+
+| Gate / item | Disposition |
+|---|---|
+| R01-R02, R04, R06-R09 | PASS (re-run, unchanged) |
+| R03 | **PARTIAL** with owner-approved exception EX-001 |
+| R05 | PASS; EX-002 (10x bandwidth) and 1x correction bursts recorded |
+| R10 | PASS on the final candidate (§12.13) |
+| R11 | PASS |
+| R12 | PASS (synthetic positions; real recordings unavailable by design) |
+| EX-001, EX-002 | accepted, recorded |
+| CR-012, CR-013, CR-014, CR-016, CR-017, CR-018 | PASS |
+| CR-015 | PASS for the CI scope; native Windows resource validation DEFERRED (SPEC-005) |
+
+### 12.13 Final candidate and CI
+
+Filled in after the final push.

@@ -6,10 +6,13 @@ service, account or external API is required. License: **Apache-2.0** (see
 `LICENSE`).
 
 **Status:** v0.0.2 (SPEC-002, replay-only server and dashboard) is the
-published pre-release. The SPEC-003B reference engine (manual references,
-estimated delta, traces and event comparison during replay and offline) is
-an unreleased **candidate** on branch `spec-003/reference-engine`,
-awaiting independent acceptance review (`docs/evidence/SPEC-003B.md`).
+published pre-release. v0.0.3 (SPEC-003B: manual references, estimated
+delta, traces and event comparison during replay and offline; four-digit
+PIN pairing for tablets; a track map that shows positions where the data
+has them) is an unreleased **release-ready candidate** on branch
+`spec-003/reference-engine`, awaiting independent acceptance review
+(`docs/evidence/SPEC-003B.md`). Current MoTeC recordings contain no
+positions, so the map reports them as unavailable.
 Everything is replay-only: native Assetto Corsa EVO integration is **not**
 verified (SPEC-005), and no timing or track position is verified against
 an independent source. See `STATE.md` and `ARCHITECTURE.md`.
@@ -59,6 +62,8 @@ recordings outside the repository; never commit them.
 | Spec reconciliation decisions | `docs/RECONCILIATION.md` |
 | Constraints for SPEC-002/003 | `docs/SPEC-002-003-CONSTRAINTS.md` |
 | Reference engine: protocol 2, migration, evidence | `docs/PROTOCOL-003.md`, `docs/MIGRATION-003.md`, `docs/evidence/SPEC-003B.md` |
+| Pairing (PIN) and operation | `docs/OPERATIONS.md`, `docs/adr/0009-short-pin-pairing.md` |
+| Track map | `docs/TRACK-MAP.md`, `docs/adr/0010-track-geometry-and-positions.md` |
 | Agent rules | `AGENTS.md`, `CLAUDE.md`, `prompts/` |
 
 ## Workspace
@@ -73,5 +78,6 @@ recordings outside the repository; never commit them.
 | `telemetry-acevo` | raw shared-memory recorder contract (ABI unverified) |
 | `telemetry-analysis` | pure reference-comparison algorithms (SPEC-003B candidate) |
 | `telemetry-reference` | reference service over the store, used by CLI and server (SPEC-003B candidate) |
+| `telemetry-track` | track geometry and vehicle-position model, providers, position wire format (SPEC-003B candidate) |
 | `telemetry-server` | `simtel serve`: HTTP/WebSocket server and embedded dashboard |
 | `telemetry-cli` | `simtel` executable |
