@@ -6,6 +6,8 @@
 import { decodeFrame, SUPPORTED_PROTOCOLS, V_GAP, V_INVALID, type Frame } from '../protocol/frame';
 import { decodeCmpFrame, isComparisonFrame } from '../protocol/cmpframe';
 import { Comparison } from './comparison.svelte';
+import { TrackStore } from './track.svelte';
+import { decodePosFrame, isPositionFrame } from '../track/posframe';
 import {
   parseServerMsg,
   type ChannelInfo,
@@ -87,6 +89,8 @@ export class Telemetry {
     buildMismatch: false,
   });
 
+  /** Track map positions (protocol 2 extension track-1). */
+  track = new TrackStore();
   /** Shared comparison stream (protocol 2). */
   cmp = new Comparison();
 
@@ -224,7 +228,7 @@ export class Telemetry {
     this.lastSeq = null;
     ws.onopen = () => {
       this.sent = { channels: this.capped(), rate: this.rate };
-      ws.send(JSON.stringify({ type: 'hello', protocols: [...SUPPORTED_PROTOCOLS], rate_hz: this.sent.rate, channels: this.sent.channels, comparison: true }));
+      ws.send(JSON.stringify({ type: 'hello', protocols: [...SUPPORTED_PROTOCOLS], rate_hz: this.sent.rate, channels: this.sent.channels, comparison: true, positions: true }));
       this.lastMsg = performance.now();
     };
     ws.onmessage = (ev) => {
@@ -240,6 +244,7 @@ export class Telemetry {
       this.sent = null;
       this.clearHistory();
       this.cmp.disconnect();
+      this.track.disconnect();
       if (ev.code === 4401 || ev.code === 4403) {
         this.conn = 'failed';
         this.connError = 'auth';
@@ -352,6 +357,10 @@ export class Telemetry {
       case 'error':
         this.connError = m.code;
         break;
+      case 'track_state':
+        this.track.applyState(m);
+        this.dirty = true;
+        break;
       case 'comparison_state':
         this.cmp.applyState(m);
         this.dirty = true;
@@ -401,6 +410,15 @@ export class Telemetry {
   }
 
   private onBinary(buf: ArrayBuffer): void {
+    if (isPositionFrame(buf)) {
+      try {
+        if (this.track.applyFrame(decodePosFrame(buf))) this.dirty = true;
+      } catch {
+        this.connError = 'bad_frame';
+      }
+      this.stats.bytesRx += buf.byteLength;
+      return;
+    }
     if (isComparisonFrame(buf)) {
       try {
         if (this.cmp.applyFrame(decodeCmpFrame(buf))) this.dirty = true;

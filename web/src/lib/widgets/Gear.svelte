@@ -29,7 +29,7 @@
   </div>
   <div class="value"><span class="num tabular">{g.text}</span></div>
   <div class="meta">
-    {#if !verified && g.ch}raw value · R/N mapping unverified{/if}
+    {#if !verified && g.ch}<span class="caveat-long">raw value · R/N mapping unverified</span><span class="caveat-short" title="raw value · R/N mapping unverified" aria-label="raw value, R/N mapping unverified">raw · R/N unverified</span>{/if}
     {#if rpm}<span class="sub tabular">{rpm.text} {rpm.unit.label}</span>{/if}
   </div>
 </div>

@@ -1,3 +1,4 @@
+import type { TrackStateMsg } from '../stream/track.svelte';
 // JSON message types of protocol v1 (docs/PROTOCOL-002.md §2–§4) and the
 // comparison messages of protocol v2 (docs/PROTOCOL-003.md).
 
@@ -222,6 +223,7 @@ export type ServerMsg =
   | ErrorMsg
   | PongMsg
   | ComparisonMsg
+  | TrackStateMsg
   | { type: 'notice'; code: string; message: string };
 
 /** Minimal structural validation of untrusted JSON before use. */
@@ -255,6 +257,10 @@ export function parseServerMsg(text: string): ServerMsg | null {
     }
     case 'comparison_run':
       return v as ComparisonRunMsg;
+    case 'track_state': {
+      const tsm = v as TrackStateMsg;
+      return Number.isInteger(tsm.epoch) && ['available', 'unavailable', 'inactive'].includes(tsm.status) ? tsm : null;
+    }
     case 'welcome':
     case 'state':
     case 'heartbeat':

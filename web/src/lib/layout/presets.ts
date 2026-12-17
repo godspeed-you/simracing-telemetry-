@@ -16,19 +16,22 @@ function w(id: string, type: string, x: number, y: number, wd: number, h: number
 const pedals = { title: 'Pedals', channels: ['motec.THROTTLE', 'motec.BRAKE'] };
 
 // ---------------------------------------------------------------- Drive
-// 24 rows that fill the viewport: 8 (33 %) metrics, 3 (12.5 %) RPM,
-// 4 (17 %) pedals, 9 (37.5 %) traces. Header/footer are outside the grid.
+// 24 rows that fill the viewport. Left 8 columns: 8 rows (33 %) speed,
+// gear and delta, 3 rows RPM, 4 rows pedals; right 4 columns: the track
+// map over the same 15 rows (CR-018); 9 rows (37.5 %) traces at full
+// width. Header/footer (connection and data quality) are outside the grid.
 function driveLandscape(): Variant {
   return {
     mode: 'fit',
     rows: 24,
     widgets: [
-      w('drive-speed', 'value.numeric', 0, 0, 4, 8, { channel: 'motec.SPEED', label: 'Speed', decimals: 0 }),
-      w('drive-gear', 'gear', 4, 0, 4, 8),
-      w('drive-delta', 'reference.delta', 8, 0, 4, 8),
-      w('drive-rpm', 'rpm', 0, 8, 12, 3),
-      w('drive-throttle', 'input.bar', 0, 11, 6, 4, { channel: 'motec.THROTTLE', label: 'Throttle', tone: 'throttle' }),
-      w('drive-brake', 'input.bar', 6, 11, 6, 4, { channel: 'motec.BRAKE', label: 'Brake', tone: 'brake' }),
+      w('drive-speed', 'value.numeric', 0, 0, 3, 8, { channel: 'motec.SPEED', label: 'Speed', decimals: 0 }),
+      w('drive-gear', 'gear', 3, 0, 2, 8),
+      w('drive-delta', 'reference.delta', 5, 0, 3, 8),
+      w('drive-map', 'track.map', 8, 0, 4, 15),
+      w('drive-rpm', 'rpm', 0, 8, 8, 3),
+      w('drive-throttle', 'input.bar', 0, 11, 4, 4, { channel: 'motec.THROTTLE', label: 'Throttle', tone: 'throttle' }),
+      w('drive-brake', 'input.bar', 4, 11, 4, 4, { channel: 'motec.BRAKE', label: 'Brake', tone: 'brake' }),
       w('drive-trace', 'plot.timeseries', 0, 15, 12, 9, { ...pedals, window_s: 10 }),
     ],
   };
@@ -37,16 +40,17 @@ function driveLandscape(): Variant {
 function drivePortrait(): Variant {
   return {
     mode: 'scroll',
-    rows: 33,
+    rows: 42,
     widgets: [
       w('drive-speed', 'value.numeric', 0, 0, 6, 7, { channel: 'motec.SPEED', label: 'Speed', decimals: 0 }),
       w('drive-gear', 'gear', 6, 0, 6, 7),
       w('drive-rpm', 'rpm', 0, 7, 12, 3),
       w('drive-throttle', 'input.bar', 0, 10, 6, 4, { channel: 'motec.THROTTLE', label: 'Throttle', tone: 'throttle' }),
       w('drive-brake', 'input.bar', 6, 10, 6, 4, { channel: 'motec.BRAKE', label: 'Brake', tone: 'brake' }),
-      w('drive-trace', 'plot.timeseries', 0, 14, 12, 10, { ...pedals, window_s: 10 }),
-      w('drive-delta', 'reference.delta', 0, 24, 12, 4),
-      w('drive-status', 'session.status', 0, 28, 12, 5),
+      w('drive-delta', 'reference.delta', 0, 14, 12, 4),
+      w('drive-map', 'track.map', 0, 18, 12, 9),
+      w('drive-trace', 'plot.timeseries', 0, 27, 12, 10, { ...pedals, window_s: 10 }),
+      w('drive-status', 'session.status', 0, 37, 12, 5),
     ],
   };
 }

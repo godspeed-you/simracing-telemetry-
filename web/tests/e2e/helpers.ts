@@ -43,6 +43,8 @@ export interface ServerOpts {
   pairing?: 'pin' | 'code';
   /** LAN mode on this machine's private IPv4 address (PIN-capable). */
   lanPrivate?: string;
+  /** Further `simtel serve` arguments (e.g. --synthetic-field). */
+  extraArgs?: string[];
 }
 
 /** A private IPv4 address of this machine, or null. */
@@ -76,6 +78,7 @@ export async function startServer(o: ServerOpts = {}): Promise<Server> {
   else if (o.lan) args.push('--lan', '--bind', `0.0.0.0:${port}`, '--allow-wildcard-bind', '--allowed-host', '127.0.0.1');
   else args.push('--bind', `127.0.0.1:${port}`);
   args.push('--pairing', o.pairing ?? 'code');
+  if (o.extraArgs) args.push(...o.extraArgs);
   if (o.control) args.push('--browser-control');
   if (o.session) args.push('--session', o.session);
   if (o.autoplay) args.push('--autoplay');

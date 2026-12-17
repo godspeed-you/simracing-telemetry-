@@ -27,6 +27,9 @@ pub struct SynthSession {
     pub lap_times: Vec<f64>,
     /// Index of the lap that contains a respawn (fuel jump), if any.
     pub reset_lap: Option<usize>,
+    /// Synthetic position dropout (s, recording time): no valid world
+    /// coordinates in `[start, end)`.
+    pub position_dropout_s: Option<(f64, f64)>,
     pub track_length_m: f64,
     /// Synthetic geometry of the circuit in `simtel-synthetic-xy-1`
     /// (matches the `SIM_POS_*` channels; ADR-0010).
@@ -170,7 +173,12 @@ pub fn generate(sims: &[Sim], reset_lap: Option<usize>) -> SynthSession {
         };
         (s - back).rem_euclid(len)
     };
+    // a 3 s source dropout 30 s into lap 2 (stale, then a discontinuity)
+    let drop = offs.get(1).map(|o| (o + 30.0, o + 33.0));
     let pose = |t: f64| -> (f64, f64, f64) {
+        if drop.is_some_and(|(a, b)| t >= a && t < b) {
+            return (f64::NAN, f64::NAN, f64::NAN);
+        }
         let s = s_at(t);
         let i = ((s / DS) as usize).min(cx.len() - 1);
         (cx[i], cy[i], cpsi[i])
@@ -193,6 +201,9 @@ pub fn generate(sims: &[Sim], reset_lap: Option<usize>) -> SynthSession {
         20,
         &f32s(grid(20.0, &|t| {
             let h = pose(t).2;
+            if h.is_nan() {
+                return h;
+            }
             (h + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI) - std::f64::consts::PI
         })),
     ));
@@ -217,6 +228,7 @@ pub fn generate(sims: &[Sim], reset_lap: Option<usize>) -> SynthSession {
         markers_ns,
         lap_times: laps.iter().map(|l| l.lap_time).collect(),
         reset_lap,
+        position_dropout_s: drop,
         track_length_m: tr.length(),
         geometry: synthetic_geometry(&tr),
     }

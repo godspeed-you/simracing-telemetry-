@@ -687,6 +687,25 @@ input[type='range'] {
   }
 }
 
+/* Gear caveat: never cut off; narrow tiles use the short wording and wrap. */
+.gear .caveat-short {
+  display: none;
+}
+@container (max-width: 200px) {
+  .gear .caveat-long {
+    display: none;
+  }
+  .gear .caveat-short {
+    display: inline;
+  }
+  .gear .meta {
+    white-space: normal;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 6px;
+  }
+}
+
 /* Wheels */
 .wheels {
   gap: 4px;

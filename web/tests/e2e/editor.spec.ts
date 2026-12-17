@@ -14,7 +14,7 @@ test.afterAll(async () => srv.stop());
 const ALL = ['Numeric value', 'Gear', 'RPM bar', 'Pedal / input bar', 'Time-series plot', 'Source status', 'Session browser', 'Session timeline', 'Data quality', 'Delta (estimated)', 'Tyres', 'Suspension travel', 'G-G scatter'];
 // SPEC-003B reference widgets (added in their own test: together with all
 // of the above they do not fit the 64-row grid on top of Drive).
-const REFERENCE = ['Reference trace', 'Reference events', 'Reference selection'];
+const REFERENCE = ['Reference trace', 'Reference events', 'Reference selection', 'Track map'];
 
 async function open(page: Page) {
   await page.goto(srv.url);
@@ -105,7 +105,7 @@ test('editing a preset creates a user copy; every widget can be added, configure
   await expect(page.locator('#profile-select option:checked')).toHaveText('All widgets');
   expect((await widgetBoxes(page)).length).toBe(n - 1);
   await page.selectOption('#profile-select', 'preset-drive');
-  expect((await widgetBoxes(page)).length).toBe(7);
+  expect((await widgetBoxes(page)).length).toBe(8); // Drive incl. the track map (CR-018)
   noCmd();
   check();
   await ctx.close();
@@ -263,7 +263,7 @@ test('corrupt stored profiles fall back to presets with recovery', async ({ page
   await page.reload();
   await waitLive(page);
   await expect(page.locator('#profile-select')).toHaveValue('preset-drive');
-  expect((await widgetBoxes(page)).length).toBe(7);
+  expect((await widgetBoxes(page)).length).toBe(8); // Drive incl. the track map (CR-018)
   await page.getByRole('button', { name: 'Settings' }).click();
   await expect(page.getByText(/Saved profiles could not be read/)).toBeVisible();
   await page.getByRole('button', { name: 'Show recovery data' }).click();

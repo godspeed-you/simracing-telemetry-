@@ -19,6 +19,8 @@ use telemetry_core::session::Session;
 pub const STALE_NS: i64 = 1_000_000_000;
 /// A source gap longer than this breaks continuity.
 pub const GAP_NS: i64 = 1_000_000_000;
+/// Invalid samples skipped back to the last valid one (bounded work).
+pub const MAX_BACKTRACK: usize = 400;
 /// Fastest plausible movement (m/s) plus a fixed allowance (m): larger
 /// jumps are teleports/respawns.
 pub const MAX_SPEED_MPS: f64 = 120.0;
@@ -92,8 +94,10 @@ impl ChannelPositionSource {
         let ch = &self.session.channels[c];
         let n = ch.len();
         let mut i = ch.timestamps.first_at_or_after(t_ns.saturating_add(1), n);
-        // a few invalid samples are skipped, never values after t
-        for _ in 0..8 {
+        // invalid samples (dropouts) are skipped back to the newest valid
+        // one, bounded; it is then reported with its age (stale after
+        // STALE_NS). Never a value after t.
+        for _ in 0..MAX_BACKTRACK {
             if i == 0 {
                 return None;
             }

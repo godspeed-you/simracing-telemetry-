@@ -77,12 +77,27 @@ fn synthetic_positions_lie_on_the_synthetic_geometry() {
     let mut teleports = 0;
     let end = *s.markers_ns.last().unwrap();
     let mut t = 1_000_000_000i64;
+    let (d0, d1) = s.position_dropout_s.expect("dropout");
+    let (d0, d1) = ((d0 * 1e9) as i64, (d1 * 1e9) as i64);
+    let mut stale_seen = 0;
     while t < end {
         let v = src.sample(t);
         assert_eq!(v.quality, PosQuality::Synthetic);
-        let xy = v.xy.expect("position available");
-        assert!(v.heading.is_some());
-        assert!(!v.stale, "20 Hz samples are fresh");
+        let xy =
+            v.xy.expect("position available (the last valid one in the dropout)");
+        if t >= d0 + 1_100_000_000 && t < d1 {
+            // in the dropout: the last valid sample, stale after 1 s, never
+            // a future one
+            assert!(v.stale, "stale at {t}");
+            assert!(v.heading.is_none(), "stale heading withheld");
+            stale_seen += 1;
+            t += 50_000_000;
+            continue;
+        }
+        if !(d0..d1 + 50_000_000).contains(&t) {
+            assert!(v.heading.is_some());
+            assert!(!v.stale, "20 Hz samples are fresh at {t}");
+        }
         worst = worst.max(dist_to(&racing.points, xy));
         if cont.is_discontinuous(0, t, Some(xy)) && t > 1_000_000_000 {
             teleports += 1;
@@ -95,7 +110,9 @@ fn synthetic_positions_lie_on_the_synthetic_geometry() {
     // tolerance: positions are centreline points of the 0.5 m model grid,
     // the geometry keeps every 5 m (chord error of the tightest corner)
     assert!(worst < 0.5, "{worst}");
-    assert_eq!(teleports, 1, "exactly the respawn");
+    assert!(stale_seen >= 30, "{stale_seen}");
+    // the respawn teleport and the return after the 3 s dropout (gap > 1 s)
+    assert_eq!(teleports, 2, "respawn and dropout end");
     // never a future sample: before the first sample nothing is available
     assert!(src.sample(-1).xy.is_none());
 }

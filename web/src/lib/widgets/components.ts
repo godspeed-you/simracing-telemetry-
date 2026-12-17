@@ -18,6 +18,7 @@ import ReferenceSelect from './ReferenceSelect.svelte';
 import Tyres from './Tyres.svelte';
 import Suspension from './Suspension.svelte';
 import GG from './GG.svelte';
+import TrackMap from './TrackMap.svelte';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const COMPONENTS: Record<string, Component<any>> = {
@@ -37,6 +38,7 @@ export const COMPONENTS: Record<string, Component<any>> = {
   'wheel.tyre': Tyres,
   'wheel.suspension': Suspension,
   'plot.gg': GG,
+  'track.map': TrackMap,
 };
 
 export type WidgetProps = { inst: WidgetInstance };

@@ -54,7 +54,7 @@ for (const [w, h] of LANDSCAPE) {
       expect(m.speed.inside && m.gear.inside).toBe(true);
       expect(m.minLabel).toBeGreaterThanOrEqual(12);
       const boxes = await widgetBoxes(page);
-      expect(boxes.map((b) => b.id).sort()).toEqual(['drive-brake', 'drive-delta', 'drive-gear', 'drive-rpm', 'drive-speed', 'drive-throttle', 'drive-trace']);
+      expect(boxes.map((b) => b.id).sort()).toEqual(['drive-brake', 'drive-delta', 'drive-gear', 'drive-map', 'drive-rpm', 'drive-speed', 'drive-throttle', 'drive-trace']);
       assertNoOverlap(boxes);
       for (const b of boxes) {
         expect(b.y + b.h, `${b.id} bottom`).toBeLessThanOrEqual(h);

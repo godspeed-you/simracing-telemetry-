@@ -17,7 +17,7 @@ export type Field =
   | { key: string; kind: 'enum'; label: string; options: { value: string | number; label: string }[] }
   | { key: string; kind: 'bool'; label: string };
 
-export type Category = 'Values' | 'Inputs' | 'Plots' | 'Session' | 'Vehicle' | 'Reference';
+export type Category = 'Values' | 'Inputs' | 'Plots' | 'Session' | 'Vehicle' | 'Reference' | 'Track';
 
 export interface WidgetDef {
   type: string;
@@ -347,6 +347,31 @@ const DEFS: WidgetDef[] = [
     ],
     defaults: { lat: 'motec.G_LAT', lon: 'motec.G_LON', window_s: 10, max_gap_ms: 25 },
     channels: (c) => nonEmpty([str(c, 'lat'), str(c, 'lon')]),
+  },
+  {
+    type: 'track.map',
+    version: 1,
+    title: 'Track map',
+    category: 'Track',
+    priority: 'P0',
+    description: 'Track geometry with the own vehicle and opponents where the source provides positions; full track or following, bounded trails; explicit unavailable state (no positions are derived from speed or alignment).',
+    min: { w: 2, h: 3 },
+    max: { w: 24, h: 48 },
+    size: { w: 4, h: 6 },
+    fields: [
+      { key: 'view', kind: 'enum', label: 'View', options: [{ value: 'full', label: 'Full track' }, { value: 'player', label: 'Follow own vehicle' }] },
+      { key: 'zoom', kind: 'number', label: 'Zoom (follow view)', min: 1, max: 20, step: 0.5 },
+      { key: 'orientation', kind: 'enum', label: 'Orientation', options: [{ value: 'fixed', label: 'Fixed (north up)' }, { value: 'heading', label: 'Heading up (when heading is valid)' }] },
+      { key: 'opponents', kind: 'bool', label: 'Show opponents' },
+      { key: 'labels', kind: 'bool', label: 'Racing-position labels' },
+      { key: 'marker_size', kind: 'number', label: 'Marker size (px)', min: 3, max: 16, step: 1 },
+      { key: 'trail', kind: 'enum', label: 'Trails', options: [{ value: 'off', label: 'Off' }, { value: 'own', label: 'Own vehicle' }, { value: 'all', label: 'All vehicles' }] },
+      { key: 'trail_s', kind: 'number', label: 'Trail length (s)', min: 0, max: 60, step: 5 },
+      { key: 'show_pit', kind: 'bool', label: 'Show pit lane and other sections' },
+      { key: 'contrast', kind: 'enum', label: 'Contrast', options: [{ value: 'normal', label: 'Normal' }, { value: 'high', label: 'High' }] },
+    ],
+    defaults: { view: 'full', zoom: 4, orientation: 'fixed', opponents: true, labels: true, marker_size: 7, trail: 'own', trail_s: 20, show_pit: true, contrast: 'normal' },
+    channels: () => [],
   },
 ];
 

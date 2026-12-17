@@ -83,6 +83,13 @@ test('real sessions: catalog, authorized controls, independent viewer, source sw
     // Real values arrive and are current.
     await expect(viewer.locator('[data-widget=drive-speed] .num')).not.toHaveText('—', { timeout: 10_000 });
     await viewer.waitForTimeout(3000);
+    // CR-018: real MoTeC recordings have no position source: the map says
+    // so and never shows a synthetic track or marker
+    const map = viewer.locator('[data-widget=drive-map] .trackmap');
+    await expect(map).toHaveAttribute('data-state', 'unavailable', { timeout: 10_000 });
+    await expect(map).toContainText('Position data unavailable');
+    await expect(map).toHaveAttribute('data-vehicles', '0');
+    await expect(map.locator('.badge.synth')).toHaveCount(0);
     await privShot(viewer, 'drive-playing');
     await op.getByRole('button', { name: 'Pause replay' }).click();
     await waitLifecycle(viewer, /paused/);

@@ -200,6 +200,8 @@ export interface CompareRequest {
 
 export const api2 = {
   capabilities: () => call<Record<string, unknown>>('GET', '/api/v2/capabilities'),
+  /** Track geometry by content id (immutable; ADR-0010). */
+  trackGeometry: (id: string) => call<unknown>('GET', `/api/v2/track/geometry/${encodeURIComponent(id)}`),
   analysis: (id: string) => call<SessionAnalysis>('GET', `/api/v2/sessions/${encodeURIComponent(id)}/analysis`),
   references: () => call<{ references: ReferenceInfo[] }>('GET', '/api/v2/references'),
   trace: (id: string, roles: string[]) =>
