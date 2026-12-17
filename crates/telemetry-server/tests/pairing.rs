@@ -342,6 +342,66 @@ fn unix_admin_file_must_be_owner_only() {
     assert!(admin::read_file(&d.0).is_err(), "symlink refused");
 }
 
+/// SDDL (owner + DACL) of a file, read natively (no external tool).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn sddl_of(path: &std::path::Path) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+    let w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `w` is a NUL-terminated path; the optional out-pointers are
+    // null; `sd` receives a LocalAlloc'd descriptor freed below.
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            w.as_ptr(),
+            SE_FILE_OBJECT,
+            info,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    assert_eq!(rc, 0, "GetNamedSecurityInfoW failed");
+    let mut text: *mut u16 = std::ptr::null_mut();
+    let mut len = 0u32;
+    // SAFETY: `sd` is a valid descriptor; `text` receives a LocalAlloc'd
+    // NUL-terminated string of `len` characters, freed below.
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            info,
+            &mut text,
+            &mut len,
+        )
+    };
+    assert_ne!(
+        ok, 0,
+        "ConvertSecurityDescriptorToStringSecurityDescriptorW failed"
+    );
+    // SAFETY: `text` points to `len` valid UTF-16 units (incl. NUL).
+    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len as usize) })
+        .trim_end_matches('\0')
+        .to_string();
+    // SAFETY: both were allocated by the calls above and are not used again.
+    unsafe {
+        LocalFree(text as _);
+        LocalFree(sd as _);
+    }
+    s
+}
+
 /// CR-019 (Windows): the token file gets a protected owner-only DACL even
 /// in a directory whose inherited ACL grants Everyone read access. The
 /// check reads the file's security descriptor back (not just a successful
@@ -352,18 +412,6 @@ fn unix_admin_file_must_be_owner_only() {
 fn windows_admin_file_has_owner_only_protected_dacl() {
     let d = TempDir::new("admindacl");
     std::fs::create_dir_all(&d.0).unwrap();
-    let ps = |cmd: &str| -> String {
-        let o = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", cmd])
-            .output()
-            .expect("powershell");
-        assert!(
-            o.status.success(),
-            "{cmd}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        String::from_utf8_lossy(&o.stdout).trim().to_string()
-    };
     let dir = d.0.display().to_string();
     // a shared directory: Everyone (S-1-1-0) may read, inherited by files
     let o = std::process::Command::new("icacls")
@@ -373,10 +421,7 @@ fn windows_admin_file_has_owner_only_protected_dacl() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let control = d.0.join("control.txt");
     std::fs::write(&control, b"x").unwrap();
-    let control_sddl = ps(&format!(
-        "(Get-Acl -LiteralPath '{}').Sddl",
-        control.display()
-    ));
+    let control_sddl = sddl_of(&control);
     assert!(
         control_sddl.contains(";;;WD)"),
         "negative control inherits Everyone: {control_sddl}"
@@ -388,7 +433,7 @@ fn windows_admin_file_has_owner_only_protected_dacl() {
         pid: 1,
     };
     let path = admin::write_file(&d.0, &f).unwrap();
-    let sddl = ps(&format!("(Get-Acl -LiteralPath '{}').Sddl", path.display()));
+    let sddl = sddl_of(&path);
     println!("admin file SDDL: {sddl}");
     let dacl = &sddl[sddl.find("D:").expect("DACL")..];
     assert!(

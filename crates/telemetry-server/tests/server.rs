@@ -615,6 +615,10 @@ async fn fanout_slow_client_does_not_stall_healthy_clients() {
                 None,
             )
             .unwrap();
+        // The socket clients' hellos are processed asynchronously: wait
+        // until all five are registered, so the sixth deterministically
+        // meets the cap (a race seen once under full-workspace load).
+        assert!(eventually(Duration::from_secs(10), || r.hub.client_count() == 5).await);
         // Max-client cap: the sixth is refused with an actionable error.
         let mut sixth = ws_hello(&r, None, 60, None).await;
         let mut s6 = Seen::default();
