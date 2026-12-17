@@ -1,4 +1,4 @@
-# Track map (v0.0.3 candidate; ADR-0010)
+# Track map (v0.0.3; ADR-0010)
 
 The `track.map` widget shows the track geometry, the own vehicle and, where
 the source provides them, opponents. It is part of the **Drive** preset

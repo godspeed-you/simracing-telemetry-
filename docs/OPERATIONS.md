@@ -1,4 +1,4 @@
-# Operating `simtel serve` (v0.0.3 candidate, replay only)
+# Operating `simtel serve` (v0.0.3, replay only)
 
 `simtel serve` serves the dashboard and a replay stream of sessions already in the local store.
 - It has **no live simulator source**. Native AC EVO acquisition is SPEC-005 and is unverified.

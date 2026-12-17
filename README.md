@@ -5,14 +5,12 @@ replay recordings, with a live dashboard and coaching to follow. No cloud
 service, account or external API is required. License: **Apache-2.0** (see
 `LICENSE`).
 
-**Status:** v0.0.2 (SPEC-002, replay-only server and dashboard) is the
-published pre-release. v0.0.3 (SPEC-003B: manual references, estimated
-delta, traces and event comparison during replay and offline; four-digit
-PIN pairing for tablets; a track map that shows positions where the data
-has them) is an unreleased **release-ready candidate** on branch
-`spec-003/reference-engine`, awaiting independent acceptance review
-(`docs/evidence/SPEC-003B.md`). Current MoTeC recordings contain no
-positions, so the map reports them as unavailable.
+**Status:** v0.0.3 (SPEC-003B: manual references, estimated delta,
+traces and event comparison during replay and offline; four-digit PIN
+pairing for tablets; a track map that shows positions where the data has
+them) is the current replay-only pre-release; see
+`docs/releases/v0.0.3.md` and `docs/evidence/SPEC-003B.md`. Current MoTeC
+recordings contain no positions, so the map reports them as unavailable.
 Everything is replay-only: native Assetto Corsa EVO integration is **not**
 verified (SPEC-005), and no timing or track position is verified against
 an independent source. See `STATE.md` and `ARCHITECTURE.md`.
@@ -28,7 +26,7 @@ $B inspect s-7a91e36555856997 --store $S/store
 $B replay  s-7a91e36555856997 --store $S/store --speed 10
 ```
 
-Reference comparison on synthetic laps (candidate branch):
+Reference comparison on synthetic laps:
 
 ```sh
 mkdir -p "$S/in/Synthetic GT/Synthetic Circuit"
@@ -76,8 +74,8 @@ recordings outside the repository; never commit them.
 | `telemetry-replay` | deterministic replay engine (virtual/real clock) |
 | `telemetry-inventory` | safe archive/directory inventory and extraction |
 | `telemetry-acevo` | raw shared-memory recorder contract (ABI unverified) |
-| `telemetry-analysis` | pure reference-comparison algorithms (SPEC-003B candidate) |
-| `telemetry-reference` | reference service over the store, used by CLI and server (SPEC-003B candidate) |
-| `telemetry-track` | track geometry and vehicle-position model, providers, position wire format (SPEC-003B candidate) |
+| `telemetry-analysis` | pure reference-comparison algorithms (SPEC-003B) |
+| `telemetry-reference` | reference service over the store, used by CLI and server (SPEC-003B) |
+| `telemetry-track` | track geometry and vehicle-position model, providers, position wire format (SPEC-003B) |
 | `telemetry-server` | `simtel serve`: HTTP/WebSocket server and embedded dashboard |
 | `telemetry-cli` | `simtel` executable |

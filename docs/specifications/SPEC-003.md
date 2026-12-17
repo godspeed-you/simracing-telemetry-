@@ -1,6 +1,6 @@
 # SPEC-003 — Reference Engine (v0.0.3), revision 2
 
-Status: proposed for owner approval; SPEC-003A research completed at b591f7e99887f3a499d4d0178d25bf7690dba39e. SPEC-003B is the implementation milestone. Base product v0.0.2 (6099c6f); build on the research branch without discarding its history. No gaming PC is required for this milestone. Native integration remains SPEC-005. This revision supersedes the original SPEC-003, not the research evidence.
+Status: **accepted; released as the replay-only pre-release v0.0.3** after the independent acceptance review of candidate `c8a85dd` (2026-12-17) and the CR-019 pre-publication check (§9.5). R03 is PARTIAL under the owner-approved exception EX-001. SPEC-003A research completed at b591f7e99887f3a499d4d0178d25bf7690dba39e. SPEC-003B is the implementation milestone. Base product v0.0.2 (6099c6f); build on the research branch without discarding its history. No gaming PC is required for this milestone. Native integration remains SPEC-005. This revision supersedes the original SPEC-003, not the research evidence.
 
 ## 1. Product outcome and limits
 
@@ -133,3 +133,22 @@ cross-check outstanding; physical tablet, Wi-Fi latency, Windows Service
 and full native Windows resource validation deferred; no vehicle-balance
 classification or setup recommendations. The provisional horizon is not
 increased to raise availability.
+
+### 9.5 Final acceptance decisions (2026-12-17)
+
+* The independent acceptance review approved the final candidate
+  (`c8a85dd`, CI 50024309144) subject to CR-019; CR-012 to CR-018 are
+  accepted in principle; publication of v0.0.3 as a replay-only
+  pre-release is authorized.
+* **CR-014 accepted:** 0.759 Mbit/s per client on average over a complete
+  real lap at 1x, 1-s rolling peak 2.45 Mbit/s, 5-s peak 1.12 Mbit/s, 258
+  ordered corrections, browser p95 about 33 ms. The temporary correction
+  bursts are accepted for v0.0.3; correction fidelity, protocol semantics,
+  causality and ordering stay unchanged.
+* **Future optimization (not in v0.0.3):** a binary correction encoding;
+  re-evaluate the need after validated native position integration.
+* **CR-019 (pre-publication, small scope):** owner-only protection of the
+  local pairing token file on Windows (explicit protected DACL), a strict
+  Host check on the loopback admin listener, and a corrected cookie
+  statement (port-specific cookie names avoid collisions; cookies are
+  not isolated by port). ADR-0009 amendment 1.

@@ -1,9 +1,9 @@
 # Architecture
 Status: proposed target architecture; ADRs record rationale. The v0.0.1
 release (SPEC-001, replay-only), the v0.0.2 release (SPEC-002,
-replay-only server and dashboard) and the SPEC-003B candidate on branch
-`spec-003/reference-engine` (replay-only reference engine, not released)
-implement the parts listed under "Implementation status" below.
+replay-only server and dashboard) and the v0.0.3 release (SPEC-003B,
+replay-only reference engine, PIN pairing and track map) implement the
+parts listed under "Implementation status" below.
 Everything else in this document is still design, not implementation.
 
 ## Components
@@ -26,7 +26,7 @@ flowchart LR
   B --> U
 ```
 
-## Implementation status (v0.0.2, 2026-12-10)
+## Implementation status (v0.0.3, 2026-12-17)
 
 Columns: **implemented** = code exists on `main` (v0.0.2); **tested** =
 automated tests in CI on Linux and Windows unless noted; **cross-checked** =
@@ -45,11 +45,13 @@ Evidence: `docs/evidence/SPEC-001.md` and `docs/evidence/SPEC-002.md`.
 | `telemetry-cli` (`simtel`) | yes | CLI integration tests incl. parallel processes | no | — |
 | `telemetry-server`: Axum/hyper HTTP + WebSocket, one shared replay hub (30/60 Hz ticks, per-client replaceable frame slot + bounded reliable queue, epochs), catalog over read-only store handles, pairing/roles/CSRF/Host-Origin policy, optional rustls TLS, embedded assets (ADR-0004, `docs/PROTOCOL-002.md`) | yes | unit tests, Rust/TS golden vectors, 17 integration tests (security, fanout and slow clients, control path, epochs, source switch under load, shutdown bound, CLI import while serving); release smoke and real-data benchmarks and 30-min soak (Linux, local) | internal review only (`docs/evidence/SPEC-002.md` §review); no independent review yet | native live source (SPEC-005); reverse-proxy deployment |
 | Frontend (`web/`): Svelte 5 + TypeScript, telemetry store with bounded rings, typed widget registry (13 widgets), layout schema/profiles/editor, Canvas plots (`docs/WIDGETS-002.md`) | yes | vitest unit tests; Playwright Chromium e2e at 800×480 to 2560×1440, DPR 1/2, touch and keyboard; WebKit smoke in CI only | no | physical tablet (SPEC-005); reference/delta widgets (SPEC-003) |
-| `telemetry-analysis` (SPEC-003B candidate): versioned odometer, curvature grid, anchors, causal comparator with bounded corrections, reference laps, interval facts/classes, relations, metrics, synthetic model (ADR-0006) | candidate branch | R01/R02/R06 synthetic gates incl. negative controls, generated-track sweeps | Python research cross-check (CI research job) | verified position provider (SPEC-005) |
-| `telemetry-reference` (SPEC-003B candidate): session analysis, relation index, families, layout identity, classification, references (identity, validation, cache), offline comparison and reports (ADR-0005) | candidate branch | service tests; R03 real-corpus regression (local, private) | real corpus against SPEC-003A research outputs | — |
-| `telemetry-storage` catalog v2 (SPEC-003B candidate): explicit migration, evidence/relations/overrides/references/selection tables, derived cache | candidate branch | R07 migration tests on a real v1 store written by the released v0.0.2 binary | legacy-binary refusal with the released v0.0.2 binary (local) | — |
-| `telemetry-server` protocol 2 and `/api/v2` (SPEC-003B candidate): shared comparison on the replay pump, comparison frames/corrections/snapshots, offline compare/export (ADR-0007, `docs/PROTOCOL-003.md`) | candidate branch | integration tests incl. replay/offline equivalence, epoch ordering, roles, limits, v1 compatibility; Rust/TS v2 golden vectors | no independent review yet | — |
-| Frontend reference widgets (SPEC-003B candidate): `reference.delta` v2, `reference.trace`, `reference.events`, `reference.select`, Compare preset, G-G unit correction (ADR-0008) | candidate branch | vitest; Playwright at 5 viewports × DPR 1/2 | no | physical tablet (SPEC-005) |
+| `telemetry-analysis` (SPEC-003B, v0.0.3): versioned odometer, curvature grid, anchors, causal comparator with bounded corrections, reference laps, interval facts/classes, relations, metrics, synthetic model (ADR-0006) | yes (v0.0.3) | R01/R02/R06 synthetic gates incl. negative controls, generated-track sweeps | Python research cross-check (CI research job) | verified position provider (SPEC-005) |
+| `telemetry-reference` (SPEC-003B, v0.0.3): session analysis, relation index, families, layout identity, classification, references (identity, validation, cache), offline comparison and reports (ADR-0005) | yes (v0.0.3) | service tests; R03 real-corpus regression (local, private) | real corpus against SPEC-003A research outputs | — |
+| `telemetry-storage` catalog v2 (SPEC-003B, v0.0.3): explicit migration, evidence/relations/overrides/references/selection tables, derived cache | yes (v0.0.3) | R07 migration tests on a real v1 store written by the released v0.0.2 binary | legacy-binary refusal with the released v0.0.2 binary (local) | — |
+| `telemetry-server` protocol 2 and `/api/v2` (SPEC-003B, v0.0.3): shared comparison on the replay pump, comparison frames/corrections/snapshots, offline compare/export (ADR-0007, `docs/PROTOCOL-003.md`) | yes (v0.0.3) | integration tests incl. replay/offline equivalence, epoch ordering, roles, limits, v1 compatibility; Rust/TS v2 golden vectors | independent acceptance review (v0.0.3) | — |
+| Frontend reference widgets (SPEC-003B, v0.0.3): `reference.delta` v2, `reference.trace`, `reference.events`, `reference.select`, Compare preset, G-G unit correction (ADR-0008) | yes (v0.0.3) | vitest; Playwright at 5 viewports × DPR 1/2 | no | physical tablet (SPEC-005) |
+| `telemetry-track` and the track map (SPEC-003B, v0.0.3): geometry/position model, providers, `track-1` stream, `track.map` widget (ADR-0010) | yes (v0.0.3), **synthetic positions only** | model, accuracy, protocol, vitest and Playwright tests; map performance matrix | independent acceptance review (v0.0.3) | native position provider and learned geometry (SPEC-005) |
+| PIN pairing and local admin (SPEC-003B, v0.0.3; ADR-0009) | yes (v0.0.3) | unit, integration, Windows DACL and Playwright tests; soak pairing cycles | independent acceptance review and CR-019 (v0.0.3) | Windows Service operation (SPEC-005) |
 | `telemetry-windows` | **no** | — | — | SPEC-005 |
 
 Concurrency contracts that later milestones build on: store ownership and

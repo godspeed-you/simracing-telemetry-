@@ -221,7 +221,7 @@ They never contain these:
 
 The CSRF token is held in memory only. The session cookie is HttpOnly and not readable by script.
 
-## 8. Reference widgets (SPEC-003B candidate, ADR-0008)
+## 8. Reference widgets (SPEC-003B, v0.0.3, ADR-0008)
 
 Registry additions (no parallel dashboard; ordinary grid/editor/profile
 widgets):

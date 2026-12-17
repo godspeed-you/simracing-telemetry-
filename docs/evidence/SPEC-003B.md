@@ -1,9 +1,12 @@
-# SPEC-003B evidence — reference engine and comparison (v0.0.3 candidate)
+# SPEC-003B evidence — reference engine and comparison (v0.0.3)
 
-Status: **release-ready v0.0.3 candidate after the final phase (§12),
-awaiting independent acceptance review.** Not merged, not tagged, not
-released. Replay-only. §1-§11 record the first candidate (`2d78642`) as
-reviewed; §12 records the final phase authorized on 2026-12-17.
+Status: **accepted.** The owner accepted CR-012 – CR-018, EX-001 (R03
+PARTIAL), EX-002 and the 1x correction bursts (CR-014) on 2026-12-17 and
+approved publication of the replay-only pre-release v0.0.3 after the CR-019
+pre-publication check (§13). §1-§11 record the first candidate (`2d78642`)
+as reviewed; §12 the final phase; §13 CR-019 and the final verification.
+Release facts (merge, tag, assets) are recorded in `STATE.md` and
+`HISTORY.md`.
 
 Branch: `spec-003/reference-engine`, created from the reviewed SPEC-003A
 research commit `b591f7e`. The owner accepted SPEC-003A (A01-A08 as
@@ -914,3 +917,88 @@ Earlier runs of this phase that failed (all fixed, §12.11): 50000781950
 superseded by a newer push were cancelled by the CI concurrency rule.
 
 **Disposition R10: PASS** on the final candidate.
+
+## 13. CR-019 and final verification (2026-12-17)
+
+### 13.1 CR-019 — local pairing administration
+
+Scope: a narrow review of the local rearm path (ADR-0009 §4), not an
+authentication redesign. No new dependency: `windows-sys` was already a
+workspace dependency (acevo); the server crate now uses it on Windows with
+the features `Win32_Security`, `Win32_Security_Authorization` and
+`Win32_Storage_FileSystem` added. Contract: ADR-0009 amendment 1.
+
+| Item | Disposition | Evidence |
+|---|---|---|
+| Windows token file not readable by unrelated local users | **Fixed.** `serve-admin.json` is created with `CreateFileW(CREATE_NEW)` and an explicit security descriptor `D:P(A;;FA;;;OW)(A;;FA;;;SY)`: protected DACL (no inheritance from the store folder), full access for the file owner and SYSTEM only. If the file cannot be created this way, the server starts without the admin listener and logs that local rearm is unavailable (the terminal `pair` command still works). | `windows_admin_file_has_owner_only_protected_dacl` (Windows CI): grants Everyone read inheritance on the temporary folder, shows that a plainly created control file inherits `;;;WD)`, then reads the admin file's descriptor natively (`GetNamedSecurityInfoW`, SDDL conversion): starts with `D:P`, no `WD`, `BU`, `AU`, `IU`, `AN` entry, no inherited (`ID`) entry, `SY` present; `read_file` reads it back. |
+| No reliance on the inherited ACL of a shared folder | **Fixed** (protected DACL above). | same test, negative control |
+| No owner-only claim from a write test alone | The Windows test reads and checks the ACL; it does not infer permissions from a successful write. | same test |
+| Unix | Created with `create_new` and mode 0600; the CLI refuses a token file that is not a regular file or is group/world accessible. | `unix_admin_file_must_be_owner_only` (0600 accepted; 0644 and a symlink refused) |
+| Loopback-only listener, 256-bit token, Origin/Cookie rejection, local-only rearm, role isolation | Unchanged; still covered. | `admin_listener_requires_the_local_token` (`tests/pairing.rs`: missing/wrong token, browser Origin, Cookie) and the existing role/rearm tests |
+| Strict Host check on the admin listener | **Added.** `Host` must equal the listener's own `127.0.0.1:<port>`; `localhost:<port>` and foreign hosts get 403. Negative control: with the check disabled, the "foreign host" case of the admin listener test failed; restored. | admin listener test cases "foreign host", "localhost alias" |
+| OPERATIONS cookie statement | **Corrected.** Port-specific cookie names avoid collisions between instances; they do not make a port confidential. Other services on the same host name are inside the trust model; HttpOnly, SameSite, the session/role checks, CSRF, Host and Origin checks still apply. | `docs/OPERATIONS.md` |
+| Trusted local filesystem assumptions | Documented: the local administrator and SYSTEM are trusted, other local users are not; a user who can write to the store folder can delete or replace the announced file (the CLI then fails or learns nothing), so such a store location should not be shared. | ADR-0009 amendment 1, `docs/OPERATIONS.md` |
+
+CR-019 touches only server start-up and the admin path; the streaming,
+comparison and map paths measured in §6, §7 and §12 are unchanged, so the
+performance, soak and memory-stress runs were not repeated.
+
+Blocker check: neither a substantial authentication redesign nor a new
+security-critical dependency was needed.
+
+### 13.2 Test fix found during the final runs
+
+`fanout_slow_client_does_not_stall_healthy_clients` failed once in a full
+local run (the sixth client was not closed with 4429): the test connected
+the sixth client before the server had registered the first five. The
+test now waits until five clients are registered. Product code unchanged.
+The Windows DACL test first used PowerShell `Get-Acl`, which could not load
+its module on the runner (CI run 50040468606); it now reads the descriptor
+natively. Both are recorded with the other failed intermediate runs.
+
+### 13.3 Final local verification (think3, final code `c1cc538` plus docs)
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | 0 |
+| `cargo clippy -j4 --workspace --all-targets --locked -- -D warnings` | 0 |
+| `cargo test -j4 --workspace --locked` | 257 passed, 0 failed, 3 ignored |
+| `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | 0 |
+| `cargo deny check` | advisories, bans, licenses, sources ok |
+| migration with the released v0.0.2 binary (`SIMTEL_V002_BIN`) | 9 passed |
+| R03 rerun on a fresh copy of the private store | exit 101 (the EX-001 pair, as in §12); output identical to the first run |
+| web check / lint / vitest / build | 0 / 0 / 93 passed / 0 |
+| Playwright Chromium (debug build) | 88 passed, 1 skipped (private spec) |
+| private real-data spec (release build, copy of the r05 store, deleted afterwards) | 1 passed |
+| WebKit smoke | BLOCKED locally (the host lacks `libavif.so.16`; no system packages installed); passed in CI |
+| `scripts/smoke-release.sh target/release/simtel 0.0.3` | PASS: trace `510476702e36413b…` (unchanged since SPEC-001), protocols 1 and 2, embedded UI, API, Host check |
+
+### 13.4 CI on the final code
+
+**CI run 50041451575** (2026-12-17 11:23-11:33 UTC) on `c1cc538`: all 9
+jobs passed.
+
+| Job | Result |
+|---|---|
+| linux (fmt, clippy, test) | pass; 257 passed, 0 failed, 3 ignored |
+| windows (clippy, test) | pass; 256 passed, 0 failed, 3 ignored (`windows_admin_file_has_owner_only_protected_dacl` ok; the Unix-only test is not built) |
+| research, web, cargo-deny | pass |
+| e2e (Chromium + WebKit smoke) | pass; 89 passed, 1 skipped |
+| package Linux / Windows | pass (release smoke and memory stress on both) |
+
+The documentation-only release commit and the merge commit are verified
+by their own CI runs (`STATE.md`, `HISTORY.md`, release record).
+
+### 13.5 Final gate matrix
+
+| Gate | Result |
+|---|---|
+| R01, R02, R04-R12 | PASS (§4, §12) |
+| R03 | PARTIAL (EX-001: one pair with 59 anchors; accepted) |
+| EX-002 (10x bandwidth ~4.384 Mbit/s) | accepted |
+| CR-012 – CR-018 | PASS (CR-015 native Windows resource validation DEFERRED to SPEC-005) |
+| CR-019 | PASS (§13.1) |
+
+Binary correction encoding is recorded as a possible future optimization
+(SPEC-003 §9.5), to be re-evaluated after validated native position
+integration; it is not part of v0.0.3.
