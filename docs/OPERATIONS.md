@@ -14,15 +14,19 @@ simtel import recording.ld          # once per recording (store: --store or $SIM
 simtel serve                        # http://127.0.0.1:8080/
 ```
 
-Startup output:
+Startup output (example values):
 
 ```text
-simtel serve 0.0.2 — REPLAY ONLY (no live simulator source)
-store      <store directory>
-open       http://127.0.0.1:8080/
-open       http://localhost:8080/
-mode       local (loopback only); browser control disabled
-press Ctrl-C to stop
+SIMTEL v0.0.3 — REPLAY ONLY (no live simulator source)
+
+Server:       http://127.0.0.1:8080/
+Server:       http://localhost:8080/
+Store:        <store directory>
+Mode:         local (loopback only); browser control disabled
+
+Pairing:      not needed (local viewers; enable --browser-control for an operator)
+
+Waiting for clients... (Ctrl-C stops)
 ```
 
 How local mode works:
@@ -36,14 +40,27 @@ Playback is controlled in-process from the command line:
 simtel serve --session s-0123456789abcdef --autoplay --speed 1
 ```
 
-To control playback from the browser (play, pause, seek, speed, stop, restart, session select), start with `--browser-control`. The server then prints an **operator code**:
+To control playback from the browser (play, pause, seek, speed, stop, restart, session select), start with `--browser-control`. The server then prints a four-digit **operator PIN**:
 
 ```text
-mode       local (loopback only); browser control ENABLED for the operator code
-operator code XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX   (grants replay control; keep private)
+Operator PIN: 7396   (grants replay control; keep private)
+Pairing available for 5 minutes; each PIN pairs one device.
+To pair another device later: type "pair" here and press Enter, or run
+  simtel pairing rearm --store <store directory>
 ```
 
-In the dashboard, open **Settings → Pair as operator** (or use **Pair…** in the controls strip) and enter the code. The code has 128 bits of entropy. It exists only in memory and is valid until the server stops.
+In the dashboard, use **Pair…** in the controls strip (or **Settings → Pair as operator**) and enter the PIN on the keypad or with the keyboard; the fourth digit submits. The PIN decides the role; there is nothing else to choose.
+
+### Pairing with a four-digit PIN (default; ADR-0009)
+
+- **Lifetime:** the PINs are valid for 5 minutes (`--pairing-window 1..30` minutes) and each PIN pairs **one** device. Pairing a device creates a normal browser session (256-bit token in an HttpOnly cookie, CSRF token, idle and absolute timeouts as below); reloading the page or reconnecting does not need the PIN again.
+- **Wrong PINs:** after 3 wrong PINs from one device that device is refused until pairing is started again; after **5 wrong PINs in total** (all devices, both roles) pairing is **locked**. Nothing reopens it automatically; existing sessions keep working. With 2 valid PINs among 10,000 and at most 5 guesses, an attacker on the network pairs with at most 0.1 % probability per window; anybody on the network can, however, lock pairing (the owner then rearms).
+- **Rearming** (new PINs, new window, counters and lockout cleared, previous PINs invalid) is local only:
+  - type `pair` (or `p`) and Enter in the `simtel serve` terminal; `status` shows the state;
+  - or run `simtel pairing rearm --store DIR` on the same computer (`simtel pairing status` shows the state without PINs). This talks to a loopback-only admin port announced in `DIR/serve-admin.json` (owner-only file, removed at shutdown) with a 256-bit token; browsers cannot call it. It also suits a future background or Windows Service operation.
+  - To pair a second tablet: rearm, read the new viewer PIN, enter it on the tablet.
+- **What is never stored:** PINs are not put in URLs, browser storage, telemetry, diagnostics or logs. `--json` prints them in the startup line on your terminal; do not redirect that output into shared logs.
+- **High-entropy codes** remain available with `--pairing code` (128-bit codes, valid until the server stops, several devices per code, wrong guesses throttled but never locking). Binds that need `--allow-wildcard-bind` or `--allow-non-private-bind` always use codes; `--pairing pin` there is refused.
 
 Ctrl-C stops the server. Replay and clients are shut down within a bounded time, and `simtel serve: stopped cleanly` is printed on success.
 
@@ -57,7 +74,7 @@ LAN access is an explicit opt-in:
 simtel serve --lan --bind 192.168.1.20:8080 [--allowed-host rig.local:8080] [--browser-control]
 ```
 
-- The server prints a **viewer code**, plus an operator code if `--browser-control` is set. Pair each tablet once with the viewer code, through the pairing screen the dashboard shows.
+- The server prints a four-digit **viewer PIN**, plus an operator PIN if `--browser-control` is set (or high-entropy codes with `--pairing code`). Each tablet shows the PIN screen until it is paired; each PIN pairs one device (rearm for more, see §1).
 - The session cookie is named after the server port (`simtel_session_PORT`), so other web services on the same host name do not receive it.
 - At most 32 sessions; when full, the least recently used viewer session is dropped (operators never are).
 - At most 16 concurrent connections per LAN address; request bodies must arrive within 10 s.
@@ -77,10 +94,10 @@ simtel serve --lan --bind 192.168.1.20:8080 [--allowed-host rig.local:8080] [--b
 **Plain HTTP warning.** LAN mode without TLS prints:
 
 ```text
-WARNING    LAN mode over plain HTTP: pairing codes, session cookies and telemetry are NOT encrypted. Use only on a trusted home network, or configure --tls-cert/--tls-key.
+WARNING       LAN mode over plain HTTP: PINs, pairing codes, session cookies and telemetry are NOT encrypted. Use only on a trusted home network, or configure --tls-cert/--tls-key.
 ```
 
-The dashboard's **Settings → Connection** shows the same warning. On plain HTTP, anyone who can sniff the network can read pairing codes, cookies and telemetry. Use plain HTTP only on a trusted, isolated home Wi-Fi network. It is never suitable for Internet exposure.
+The dashboard's **Settings → Connection** shows the same warning. On plain HTTP, anyone who can sniff the network can read PINs, pairing codes, cookies and telemetry. A private address does not prove that the network is trusted. Use plain HTTP only on a trusted, isolated home Wi-Fi network. It is never suitable for Internet exposure.
 
 ## 3. HTTPS / WSS
 
@@ -103,7 +120,7 @@ With TLS:
 
 A self-signed certificate must be trusted on the tablet, or the browser will warn on every visit. The private key file should be readable only by the user who runs the server.
 
-**Reverse proxies are not supported in v0.0.2.** The server does not trust `Forwarded` or `X-Forwarded-*` headers, and it checks Host and Origin against its own bind and `--allowed-host` names. A proxy in front of it is untested. Use direct TLS instead.
+**Reverse proxies are not supported in v0.0.3.** The server does not trust `Forwarded` or `X-Forwarded-*` headers, and it checks Host and Origin against its own bind and `--allowed-host` names. A proxy in front of it is untested. Use direct TLS instead.
 
 ## 4. Limits and options
 

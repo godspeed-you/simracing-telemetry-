@@ -105,9 +105,13 @@ pub fn import_more(store: &std::path::Path, duration_s: u32) -> String {
     s.meta.id.as_str().to_string()
 }
 
+/// Local config. The SPEC-002/003 suites pair several browsers with one
+/// code, so they use the high-entropy code mode explicitly; PIN mode is
+/// covered by `tests/pairing.rs`.
 pub fn local_cfg(store: &std::path::Path) -> ServeConfig {
     let mut c = ServeConfig::new(store.to_path_buf());
     c.bind = "127.0.0.1:0".parse().unwrap();
+    c.pairing = Some(telemetry_server::auth::PairingMode::Code);
     c
 }
 
@@ -119,7 +123,24 @@ pub fn lan_cfg(store: &std::path::Path) -> ServeConfig {
     c.lan = true;
     c.allow_wildcard_bind = true;
     c.allowed_hosts = vec!["127.0.0.1".into()];
+    c.pairing = Some(telemetry_server::auth::PairingMode::Code);
     c
+}
+
+/// A private IPv4 address of this machine (no packet is sent: a UDP
+/// socket is only connected to learn the route's source address), or
+/// `None` when the machine has none (the test then reports a skip).
+pub fn private_ipv4() -> Option<std::net::Ipv4Addr> {
+    for probe in ["10.255.255.255:9", "192.168.255.255:9", "172.31.255.255:9"] {
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        if s.connect(probe).is_ok()
+            && let Ok(std::net::SocketAddr::V4(a)) = s.local_addr()
+            && a.ip().is_private()
+        {
+            return Some(*a.ip());
+        }
+    }
+    None
 }
 
 pub struct Running {
@@ -136,7 +157,14 @@ pub async fn start(cfg: ServeConfig) -> Running {
     let tls = cfg.tls.is_some();
     let server = Server::bind(cfg).await.expect("bind");
     let port = server.local_addr().port();
-    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    // wildcard binds are reached through 127.0.0.1 (the allowed host);
+    // a specific bind address through itself
+    let ip = server.local_addr().ip();
+    let addr: SocketAddr = if ip.is_unspecified() {
+        format!("127.0.0.1:{port}").parse().unwrap()
+    } else {
+        server.local_addr()
+    };
     let hub = server.hub();
     let codes = server.pairing_codes().clone();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -146,8 +174,8 @@ pub async fn start(cfg: ServeConfig) -> Running {
     let scheme = if tls { "https" } else { "http" };
     Running {
         addr,
-        host: format!("127.0.0.1:{port}"),
-        origin: format!("{scheme}://127.0.0.1:{port}"),
+        host: addr.to_string(),
+        origin: format!("{scheme}://{addr}"),
         hub,
         codes,
         stop: Some(tx),

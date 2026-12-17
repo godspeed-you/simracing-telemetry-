@@ -363,6 +363,7 @@ async fn capabilities(State(app): AppState, headers: HeaderMap) -> Response {
         "tls": app.tls,
         "pairing_required": app.auth.pairing_required,
         "control_enabled": app.auth.control_enabled,
+        "pairing_mode": app.auth.mode,
         "role": id.role,
         "source_modes": ["replay"],
         "native_sources": [],
@@ -389,6 +390,7 @@ async fn auth_session(State(app): AppState, headers: HeaderMap) -> Response {
         "mode": if app.lan { "lan" } else { "local" },
         "pairing_required": app.auth.pairing_required,
         "control_enabled": app.auth.control_enabled,
+        "pairing": app.auth.pairing_status(),
     }))
     .into_response()
 }
@@ -439,7 +441,26 @@ async fn pair(
         Err(AuthError::BadCode) => api_err(
             StatusCode::UNAUTHORIZED,
             "bad_code",
-            "pairing code not accepted",
+            if app.auth.mode == crate::auth::PairingMode::Pin {
+                "PIN not accepted"
+            } else {
+                "pairing code not accepted"
+            },
+        ),
+        Err(AuthError::PairingExpired) => api_err(
+            StatusCode::FORBIDDEN,
+            "pairing_expired",
+            "pairing time has ended; start pairing again on the server",
+        ),
+        Err(AuthError::PairingLocked) => api_err(
+            StatusCode::FORBIDDEN,
+            "pairing_locked",
+            "pairing is locked after too many wrong PINs; start pairing again on the server",
+        ),
+        Err(AuthError::PairingClosed) => api_err(
+            StatusCode::FORBIDDEN,
+            "pairing_closed",
+            "every PIN of this pairing has been used; start pairing again on the server",
         ),
         Err(AuthError::RateLimited) => api_err(
             StatusCode::TOO_MANY_REQUESTS,

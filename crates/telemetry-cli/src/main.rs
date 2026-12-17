@@ -152,6 +152,9 @@ enum Cmd {
     Replay(ReplayArgs),
     /// Serve the dashboard and replay stream over HTTP/WebSocket (SPEC-002, replay only)
     Serve(ServeArgs),
+    /// Pairing of a running server (four-digit PIN mode; local only)
+    #[command(subcommand)]
+    Pairing(PairingCmd),
     /// Check environment and store health
     Doctor {
         #[command(flatten)]
@@ -410,6 +413,38 @@ struct ServeArgs {
     /// Print the startup information as one JSON line
     #[arg(long)]
     json: bool,
+    /// Pairing: four-digit single-use PINs (default for loopback and private
+    /// LAN binds) or high-entropy codes (required for wildcard/non-private)
+    #[arg(long, value_enum)]
+    pairing: Option<PairingArg>,
+    /// How long a set of PINs is valid, in minutes (1..=30)
+    #[arg(long, default_value_t = 5)]
+    pairing_window: u64,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum PairingArg {
+    Pin,
+    Code,
+}
+
+#[derive(Subcommand, Debug)]
+enum PairingCmd {
+    /// Start pairing again on the running `simtel serve` of this store: new
+    /// PINs, new window, failure counters and lockout cleared (local only)
+    Rearm {
+        #[command(flatten)]
+        store: StoreArg,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the pairing state of the running server (no PINs)
+    Status {
+        #[command(flatten)]
+        store: StoreArg,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
@@ -1435,6 +1470,11 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
     if let (Some(cert), Some(key)) = (a.tls_cert, a.tls_key) {
         cfg.tls = Some(TlsFiles { cert, key });
     }
+    cfg.pairing = a.pairing.map(|p| match p {
+        PairingArg::Pin => telemetry_server::auth::PairingMode::Pin,
+        PairingArg::Code => telemetry_server::auth::PairingMode::Code,
+    });
+    cfg.pairing_window = std::time::Duration::from_secs(a.pairing_window.saturating_mul(60));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(usize::from(a.threads))
         .max_blocking_threads(8)
@@ -1447,7 +1487,10 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
         let server = Server::bind(cfg.clone()).await.map_err(|e| e.to_string())?;
         let addr = server.local_addr();
         let codes = server.pairing_codes().clone();
+        let pin_mode = codes.mode == telemetry_server::auth::PairingMode::Pin;
         if json_out {
+            // the owner's terminal output: PINs/codes appear here only
+            // (do not redirect it into shared logs)
             outln!(
                 "{}",
                 json!({
@@ -1458,46 +1501,71 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
                     "tls": cfg.tls.is_some(),
                     "browser_control": cfg.browser_control,
                     "dashboard_embedded": Server::has_dashboard(),
+                    "pairing": {
+                        "mode": codes.mode,
+                        "window_s": codes.window.map(|w| w.as_secs()),
+                        "local_rearm": server.admin_file().is_some(),
+                    },
                     "viewer_code": codes.viewer,
                     "operator_code": codes.operator,
                     "warnings": server.warnings(),
                 })
             );
         } else {
-            outln!(
-                "simtel serve {} — REPLAY ONLY (no live simulator source)",
-                env!("CARGO_PKG_VERSION")
-            );
-            outln!("store      {}", store.display());
+            outln!("SIMTEL v{} — REPLAY ONLY (no live simulator source)", env!("CARGO_PKG_VERSION"));
+            outln!();
             for u in server.urls() {
-                outln!("open       {u}");
+                outln!("Server:       {u}");
             }
+            outln!("Store:        {}", store.display());
             outln!(
-                "mode       {}; browser control {}",
-                if cfg.lan {
-                    "LAN (pairing required)"
-                } else {
-                    "local (loopback only)"
-                },
-                if cfg.browser_control {
-                    "ENABLED for the operator code"
-                } else {
-                    "disabled"
-                }
+                "Mode:         {}; browser control {}",
+                if cfg.lan { "LAN" } else { "local (loopback only)" },
+                if cfg.browser_control { "enabled" } else { "disabled" }
             );
             if !Server::has_dashboard() {
-                outln!("note       this build has no embedded dashboard (API only)");
+                outln!("Note:         this build has no embedded dashboard (API only)");
             }
-            if let Some(c) = &codes.viewer {
-                outln!("viewer code   {c}   (pair tablets; valid until the server stops)");
-            }
-            if let Some(c) = &codes.operator {
-                outln!("operator code {c}   (grants replay control; keep private)");
+            outln!();
+            print_pairing(&codes);
+            if pin_mode && (codes.viewer.is_some() || codes.operator.is_some()) {
+                outln!(
+                    "To pair another device later: type \"pair\" here and press Enter, or run\n  simtel pairing rearm --store {}",
+                    store.display()
+                );
             }
             for w in server.warnings() {
-                outln!("WARNING    {w}");
+                outln!("WARNING       {w}");
             }
-            outln!("press Ctrl-C to stop");
+            outln!();
+            outln!("Waiting for clients... (Ctrl-C stops)");
+        }
+        // interactive rearm from the server's own terminal (PIN mode)
+        if pin_mode && !json_out && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            let auth = server.auth();
+            let _ = std::thread::Builder::new()
+                .name("simtel-console".into())
+                .spawn(move || {
+                    let mut line = String::new();
+                    while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+                        let cmd = line.trim().to_ascii_lowercase();
+                        line.clear();
+                        if cmd == "pair" || cmd == "p" {
+                            match auth.rearm() {
+                                Ok(c) => {
+                                    outln!();
+                                    print_pairing(&c);
+                                }
+                                Err(_) => outln!("pairing could not be started again"),
+                            }
+                        } else if cmd == "status" {
+                            let st = auth.pairing_status();
+                            outln!("Pairing:      {} {}", st.state, st.expires_in_s.map(|s| format!("({s} s left)")).unwrap_or_default());
+                        } else if !cmd.is_empty() {
+                            outln!("commands: pair (new PINs), status");
+                        }
+                    }
+                });
         }
         let report = server.run(shutdown_signal()).await;
         Ok::<_, String>(report)
@@ -1512,6 +1580,89 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
         );
         Ok(false)
     }
+}
+
+/// PINs or codes for the server terminal (ADR-0009).
+fn print_pairing(c: &telemetry_server::auth::PairingCodes) {
+    use telemetry_server::auth::PairingMode;
+    match c.mode {
+        PairingMode::Pin => {
+            if let Some(v) = &c.viewer {
+                outln!("Viewer PIN:   {v}");
+            }
+            if let Some(o) = &c.operator {
+                outln!("Operator PIN: {o}   (grants replay control; keep private)");
+            }
+            if c.viewer.is_some() || c.operator.is_some() {
+                let m = c.window.map_or(5, |w| w.as_secs() / 60);
+                outln!("Pairing available for {m} minutes; each PIN pairs one device.");
+            } else {
+                outln!(
+                    "Pairing:      not needed (local viewers; enable --browser-control for an operator)"
+                );
+            }
+        }
+        PairingMode::Code => {
+            if let Some(v) = &c.viewer {
+                outln!("Viewer code:   {v}   (pair tablets; valid until the server stops)");
+            }
+            if let Some(o) = &c.operator {
+                outln!("Operator code: {o}   (grants replay control; keep private)");
+            }
+        }
+    }
+}
+
+/// `simtel pairing rearm|status`: talk to the loopback admin listener of a
+/// running server announced in `<store>/serve-admin.json` (ADR-0009 §4).
+fn cmd_pairing(p: PairingCmd) -> CliResult<bool> {
+    use telemetry_server::admin;
+    let (store, json_out, rearm) = match p {
+        PairingCmd::Rearm { store, json } => (store, json, true),
+        PairingCmd::Status { store, json } => (store, json, false),
+    };
+    let store = store.store.unwrap_or_else(default_store);
+    let f = admin::read_file(&store).map_err(|_| {
+        "no running `simtel serve` with PIN pairing found for this store \
+         (start it, or check --store)"
+            .to_string()
+    })?;
+    let (status, body) = if rearm {
+        admin::request(&f, "POST", "/local/pairing/rearm")
+    } else {
+        admin::request(&f, "GET", "/local/pairing")
+    }
+    .map_err(|e| format!("cannot reach the server's local admin port: {e}"))?;
+    if status != 200 {
+        return Err(format!("server refused ({status}): {body}"));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| "unexpected answer from the server".to_string())?;
+    if json_out {
+        outln!("{v}");
+    } else if rearm {
+        if let Some(x) = v["viewer_pin"].as_str() {
+            outln!("Viewer PIN:   {x}");
+        }
+        if let Some(x) = v["operator_pin"].as_str() {
+            outln!("Operator PIN: {x}");
+        }
+        outln!(
+            "Pairing available for {} minutes; previous PINs are invalid.",
+            v["window_s"].as_u64().unwrap_or(300) / 60
+        );
+    } else {
+        outln!(
+            "Pairing:      {} {}",
+            v["pairing"]["state"].as_str().unwrap_or("?"),
+            v["pairing"]["expires_in_s"]
+                .as_u64()
+                .map(|s| format!("({s} s left)"))
+                .unwrap_or_default()
+        );
+        outln!("Sessions:     {}", v["sessions"]);
+    }
+    Ok(true)
 }
 
 async fn shutdown_signal() {
@@ -1604,6 +1755,7 @@ fn run() -> CliResult<bool> {
         }
         Cmd::Replay(a) => cmd_replay(a)?,
         Cmd::Serve(a) => return cmd_serve(a),
+        Cmd::Pairing(p) => return cmd_pairing(p),
         Cmd::Doctor { store, deep, json } => return cmd_doctor(&store, deep, json),
         Cmd::SynthLd { out, profile } => {
             let (ld, ldx) = match profile {
