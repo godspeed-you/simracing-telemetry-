@@ -246,8 +246,13 @@ test.describe('track map (synthetic)', () => {
       if (vp.width > vp.height) assertNoOverlap(await widgetBoxes(page));
       await shot(page, 'map-drive');
     }
+    await page.setViewportSize({ width: 1920, height: 1080 });
     await page.getByRole('button', { name: /Edit/ }).first().click();
     await expect(page.getByText('Track map', { exact: true }).first()).toBeVisible();
+    // select the map in the editor: its options are listed
+    await page.locator('[data-widget=drive-map]').locator('xpath=ancestor::*[contains(@class,"cell")][1]').locator('.edit-overlay').click({ position: { x: 40, y: 40 } });
+    await expect(page.getByRole('region', { name: 'Selected widget' })).toContainText('Track map');
+    await shot(page, 'map-editor');
   });
 });
 
