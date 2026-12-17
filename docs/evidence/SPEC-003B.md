@@ -468,9 +468,50 @@ Screenshots: `docs/evidence/screenshots/spec-003b/` (21 PNG, synthetic
 `laps` / `laps-alt` sessions, Chromium, curated losslessly with
 `scripts/curate-screenshots.py`). Real-data screenshots stay private.
 
-## 9. Privacy and license audit
+## 9. Privacy, license and security review
 
-Filled in at handoff (§9 below).
+**Privacy audit** (private script, real `/usr/bin/grep -a`, private pattern
+list of the owner's names, file-name fragments, dates and paths; prints
+counts and hit locations only), run on `91da78d` before the push:
+
+| Scope | Result |
+|---|---|
+| full patch history `b591f7e..HEAD`, binary included, with commit metadata | 26 matching lines: commit author/committer lines (owner identity, as on every commit since SPEC-001) and two lines naming the archive `MoTec.7z` (public since SPEC-001) |
+| raw bytes of every tracked file at HEAD | 20 matching lines, all `MoTec.7z` or the private input directory name `.simracing-inputs` (both public since SPEC-001/SPEC-003A) |
+| tracked file names | 0 |
+| absolute home paths in tracked files | 0 |
+| tracked files > 1 MiB added on the branch | 0 |
+| diff of the last two commits against LD file-name fragments, dates, user and e-mail strings | 0 |
+| PNG metadata of the 21 curated screenshots | no text chunks |
+
+No LD/LDX file, real-data screenshot, private store or benchmark output is
+tracked. Exports and API responses carry no paths or source file names
+(tests in §4.5 and the e2e export check).
+
+**Licenses:** `cargo deny check` passes locally (offline) and in CI; no
+new third-party crate (libc was already a dependency; the server now uses
+it on Linux glibc). mimalloc was evaluated and not adopted (§3.5). The web
+license check runs in the CI `web` job; lightningcss stays a build-only
+MPL exception (unchanged).
+
+**Security review** of `b591f7e..HEAD` (read-only, independent pass over
+the code, not the design documents): no finding met the reporting bar.
+Checked: every mutating `/api/v2` route goes through the same operator
+check as v1 commands (control enabled, session cookie + CSRF, operator
+role, command token); read routes use the viewer check; the offline
+compare/export POSTs need session + CSRF when pairing is required; all SQL
+in catalog v2 is parameterized (the one formatted statement takes a fixed
+clause); derived-cache file names are 64-hex SHA-256 keys validated on
+read and write; request ids, interval keys, layout slugs and family
+operations are validated before use and no user value reaches a
+filesystem path; exports have no `Content-Disposition` (file names are
+chosen in the browser); store errors are redacted; the new widgets use no
+raw-HTML sinks. Noted, not exploitable: body validation and the stale-epoch
+check of `POST /api/v2/comparison` run before the operator check, so an
+unauthenticated client can learn whether a guessed epoch is current
+(no state is read or changed). The two glibc calls in
+`telemetry-server::memory` are listed in the unsafe inventory
+(`docs/DEPENDENCIES.md`).
 
 ## 10. Candidate commit and CI
 
