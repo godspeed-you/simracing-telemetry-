@@ -160,7 +160,7 @@ once for all references instead of loading the session data per reference
 | R07 Data lifecycle | **PASS** | §4.4 |
 | R08 Protocol/security | **PASS** | §4.5 |
 | R09 Semantic integrity | **PASS** | §4.6 |
-| R10 Engineering | see §10 | §9, §10 |
+| R10 Engineering | **PASS** (Linux and Windows CI green, CI run 49955561484) | §9, §10 |
 
 ### 4.1 R01 numerical correctness (`crates/telemetry-analysis/tests/r01_numerical.rs`)
 
@@ -515,7 +515,40 @@ unauthenticated client can learn whether a guessed epoch is current
 
 ## 10. Candidate commit and CI
 
-Filled in at handoff.
+**Candidate code commit:** `2d7864253a69d017da62b4e3ef4d22f553b1f6ae` on
+`spec-003/reference-engine` (from `b591f7e`); the commit after it only
+records this section. Not merged, not tagged, not released.
+
+**CI run 49955561484** (2026-12-17 02:00-02:08 UTC) on `2d78642`: all 9 jobs
+passed.
+
+| Job | Result |
+|---|---|
+| linux (fmt, clippy, test) | pass; 219 tests passed, 0 failed, 3 ignored (evidence sweeps); synthetic reference smoke (migrate, folder layout, reference, offline comparison) |
+| windows (clippy, test) | pass; 218 passed, 0 failed, 3 ignored |
+| research (pinned synthetic tests) | pass |
+| web (check, lint, unit, build, licenses) | pass |
+| e2e (Playwright chromium + webkit smoke) | pass; 71 passed, 1 skipped (private real-data spec) |
+| cargo-deny | pass |
+| package x86_64-unknown-linux-gnu / x86_64-pc-windows-msvc | pass; release smoke on both: replay trace `510476702e36413b…` (identical on both platforms and unchanged since SPEC-001), embedded dashboard, CSP, Host check, capabilities `[2,1]`, `/api/v2/capabilities`, WebSocket smoke with protocol 1 and protocol 2 |
+
+Earlier CI runs on this branch: `4e68e0b` all green (run 49890719363). The
+runs on `19f20eb`, `2310370`, `deedec3`, `7ddd29e` passed every code job
+but failed cargo-deny on a Docker Hub pull limit (HTTP 429 in the action's
+image build; infrastructure), so packaging was skipped. The run on
+`91da78d` (49954344426) then reached packaging for the first time since
+protocol 2 and failed its release smoke, which still expected
+`"protocols":[1]`; fixed in `2d78642` (§9 commit message).
+
+**Local** (think3, final code): `cargo fmt --all --check` clean;
+`cargo clippy --workspace --all-targets -- -D warnings` clean;
+`cargo test --workspace` 219 passed, 0 failed, 3 ignored; `cargo doc
+--workspace --no-deps` 0 warnings; `cargo deny --offline check` ok;
+migration tests with the released v0.0.2 binary 9 passed;
+`scripts/smoke-release.sh target/release/simtel 0.0.2` PASS; web and
+browser results in §8; R03 in §5.
+
+**Disposition R10 (engineering): PASS.**
 
 ## 11. Known limitations
 
