@@ -251,3 +251,23 @@ the whole interval.
 * A v0.0.2 store is served in read-only compatibility mode until migrated;
   the v0.0.2 binary refuses a migrated store (`docs/MIGRATION-003.md`).
 
+
+## 9. Track map (SPEC-003B CR-018)
+
+The Drive preset contains a track map. With the current MoTeC recordings
+it shows **Position data unavailable**: they contain no world coordinates
+or verified track-position channel, and positions are never derived from
+speed, yaw rate, distance or alignment. A synthetic demonstration
+(geometry and positions, labelled SYNTHETIC) and the geometry file format
+are described in `docs/TRACK-MAP.md`:
+
+```sh
+simtel synth-ld --profile laps --out "demo/Synthetic GT/Synthetic Circuit/laps.ld" --geometry-out demo/geometry.json
+simtel import "demo/Synthetic GT/Synthetic Circuit/laps.ld" --layout-from-folder
+simtel track import demo/geometry.json          # stored in <store>/tracks/
+simtel serve --session <id> --autoplay [--synthetic-field 20]
+```
+
+`--synthetic-field N` (0-60) adds N-1 synthetic opponents, only on
+synthetic sessions with synthetic geometry (development and benchmarks).
+Position frames go only to v2 clients that opt in; the dashboard does.

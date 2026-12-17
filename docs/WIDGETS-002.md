@@ -261,3 +261,24 @@ The **Compare** preset (wide, compact, portrait) holds selection and
 evidence in the collapsible sidebar, the delta, both traces and the event
 table. Drive keeps its delta tile and still fits 800×480 without
 scrolling.
+
+## 9. Track map (`track.map`, SPEC-003B CR-018, ADR-0010)
+
+Category *Track*; in the Drive preset (landscape: 4 columns at the right
+over the metrics and pedals; portrait: full width below the delta). Data:
+the `track_state` message and position frames of the track-1 extension
+(`docs/PROTOCOL-003.md` §7), kept in `stream/track.svelte.ts`:
+
+- frames are accepted only for the current `track_state` epoch, session
+  and geometry tag; a reset frame, a discontinuity, a stale or a missing
+  sample breaks trails and interpolation;
+- trails are bounded per vehicle (60 s, 1,200 points);
+- markers are interpolated only between two continuous valid samples, one
+  frame interval behind;
+- stale markers (no sample for > 1 s) are hollow with a *stale* badge;
+- the geometry is fetched once per content id (bounded cache of 4).
+
+Options and states: `docs/TRACK-MAP.md`. The unavailable state is the
+normal case for real MoTeC recordings. Test hooks on the widget root
+(`data-own-xy`, `data-own-px`, `data-vehicles`, `data-cursor`) let the e2e
+suite check positions against the documented transform.

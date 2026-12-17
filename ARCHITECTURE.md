@@ -7,7 +7,7 @@ implement the parts listed under "Implementation status" below.
 Everything else in this document is still design, not implementation.
 
 ## Components
-Rust workspace: `telemetry-core` (units, samples, sessions, capabilities, source contracts), `telemetry-motec` (LD/LDX and optional CSV), `telemetry-replay` (virtual clock), `telemetry-storage` (SQLite metadata + immutable compressed chunks), `telemetry-analysis` (pure algorithms), `telemetry-reference` (reference service over the store, shared by CLI and server), `telemetry-server` (Axum HTTP/WS), `telemetry-acevo` (Windows adapter), `telemetry-windows` (lifecycle), `telemetry-cli` (single binary). Avoid empty crates until needed. Svelte/TypeScript frontend, project-owned Canvas 2D plot renderer (uPlot rejected because it needs one shared x-array; ADR-0004); static build embedded in executable. No Node or Python runtime dependency in release. Linux supports import, replay, server and analysis; Windows adds native acquisition. Adapter dependencies must not enter core.
+Rust workspace: `telemetry-core` (units, samples, sessions, capabilities, source contracts), `telemetry-motec` (LD/LDX and optional CSV), `telemetry-replay` (virtual clock), `telemetry-storage` (SQLite metadata + immutable compressed chunks), `telemetry-analysis` (pure algorithms), `telemetry-reference` (reference service over the store, shared by CLI and server), `telemetry-track` (pure track geometry and vehicle-position model, providers and the position wire format; ADR-0010), `telemetry-server` (Axum HTTP/WS), `telemetry-acevo` (Windows adapter), `telemetry-windows` (lifecycle), `telemetry-cli` (single binary). Avoid empty crates until needed. Svelte/TypeScript frontend, project-owned Canvas 2D plot renderer (uPlot rejected because it needs one shared x-array; ADR-0004); static build embedded in executable. No Node or Python runtime dependency in release. Linux supports import, replay, server and analysis; Windows adds native acquisition. Adapter dependencies must not enter core.
 
 Research code (`research/`, SPEC-003A) is outside the workspace and the release: a Python study library and an LD dump tool used to evaluate algorithms. The product never imports it; algorithms adopted for SPEC-003B are re-implemented in Rust (`docs/design/REFERENCE-ENGINE-PROPOSAL.md`).
 
@@ -68,6 +68,41 @@ anchors issue revision-numbered, bounded corrections. Seeks rebuild by
 bounded prefix replay. `telemetry-reference` keeps every store-facing
 rule (identity, eligibility, compatibility, caching) in one place for the
 CLI and the server. See ADR-0005 to ADR-0008 and `docs/PROTOCOL-003.md`.
+
+### Comparison lifecycle (ADR-0007 amendment 1)
+
+Preparations are numbered and run one at a time on a blocking worker;
+only the newest request for the current session load is installed.
+Prefix rebuilds run on one comparison worker thread (latest job wins,
+cancellation between 2 s chunks, at most one at a time); the hub lock is
+held only to publish a current result and absorb the samples delivered
+meanwhile. Clients see `preparing` until then.
+
+## Track map (SPEC-003B CR-018, ADR-0010)
+
+Static geometry (`simtel-geometry-1`, local files in `<store>/tracks/`),
+dynamic vehicle positions, track/layout identity and quality/provenance
+are separate. Positions come only from explicit per-source channel maps;
+only the synthetic map exists, so real MoTeC recordings are reported as
+unavailable (no dead reckoning, no distance or alignment as position).
+The server matches geometry by layout identity and coordinate system,
+computes one position frame per rate (20/10 Hz) from the replay position
+(newest sample at or before it) and delivers it through a one-frame slot
+per opted-in v2 client; `track_state` precedes frames of every epoch. The
+geometry itself is fetched once per content id. The dashboard's
+`track.map` widget renders on a canvas, never interpolates across
+discontinuities and links to the shared plot cursor. Native AC EVO
+positions and learned geometry plug into the provider interfaces later
+(SPEC-005).
+
+## Pairing (SPEC-003B CR-017, ADR-0009)
+
+Default pairing uses two single-use four-digit PINs per 5-minute window
+with per-client and global failure limits and a lockout that only a local
+rearm (server terminal or loopback admin listener with a token file)
+clears; high-entropy codes remain available and are required for
+wildcard and non-private binds. Sessions after pairing are unchanged
+(256-bit tokens, CSRF, roles).
 
 ## Data path
 Source produces typed envelopes with monotonic acquisition time, source timestamp if available, sequence, channel validity, session identity and capabilities. Recorder subscribes before display decimation. Analysis consumes timestamped data without UI coupling. Bounded queues; acquisition never waits for a slow browser. Recorder overflow must emit explicit gap events and mark recording incomplete, not silently lose samples. Fanout coalesces stale display samples; reliable control/session events separate from replaceable samples. Disconnects invalidate data, reconnect sends fresh snapshot and schema. Use virtual clock for deterministic replay, no wall-clock dependencies in analysis.

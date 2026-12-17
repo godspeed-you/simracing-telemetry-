@@ -50,3 +50,20 @@ rule version, and none is presented as a verified position or time.
 
 Role mapping (`roles-1`) names the MoTeC export channels and the source
 units it accepts; a channel with another unit is refused, never guessed.
+
+## Vehicle positions and track geometry (SPEC-003B CR-018, ADR-0010)
+
+Positions are a separate source capability with their own provenance and
+quality (`synthetic`, `unverified` native, `verified`). Per vehicle: map
+x/y in metres of the geometry's coordinate system, optional heading (rad,
+convention of the coordinate system), optional normalized progress,
+racing position and pit state, sample age, stale (> 1 s) and
+discontinuity flags. Missing values are explicit, never zero coordinates.
+Positions are taken only from channels named in an explicit per-source
+mapping; the only mapping today is the synthetic one (`SIM_POS_X`,
+`SIM_POS_Y`, `SIM_HEADING` in synthetic sessions). The current MoTeC
+exports contain no world-coordinate or verified track-position channel,
+so their positions are unavailable. Travelled distance and curvature
+alignment remain estimated progress, never geographic position. Native
+AC EVO coordinate semantics (axes, units, heading, vehicle ids) are
+unverified until SPEC-005.
