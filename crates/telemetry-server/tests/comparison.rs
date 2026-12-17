@@ -122,7 +122,11 @@ fn server_engine_final_result_equals_offline_comparison() {
     {
         let mut c = CmpState::default();
         let p = prepare(&fx.store, Some(&fx.data));
-        c.install(Arc::new(p), 1, 0);
+        // the rebuild job (normally on the comparison worker) runs inline
+        if let Some(job) = c.install(Arc::new(p), 1, 0) {
+            let built = job.run(&|| false).expect("not cancelled");
+            assert!(c.complete(built));
+        }
         let mut t = 0;
         let mut texts = Vec::new();
         let mut hist_at_end = Vec::new();
@@ -337,6 +341,14 @@ async fn seek_rebuilds_with_state_and_snapshot_before_frames() {
         let new_epoch = r.hub.epoch();
         assert!(new_epoch > epoch);
         let first_state = order.iter().position(|(k, e)| k == "comparison_state" && *e == new_epoch).expect("state of the new epoch");
+        // the rebuild runs on the comparison worker: `preparing` first, then
+        // the published state
+        let states: Vec<&serde_json::Value> = seen.texts[n_before..]
+            .iter()
+            .filter(|t| t["type"] == "comparison_state" && t["epoch"] == new_epoch)
+            .collect();
+        assert_eq!(states.first().unwrap()["status"], "preparing", "{states:?}");
+        assert_eq!(states.last().unwrap()["status"], "active", "{states:?}");
         let first_snapshot = order.iter().position(|(k, e)| k == "comparison_snapshot" && *e == new_epoch).expect("snapshot");
         let first_frame = order.iter().position(|(k, e)| k == "frame" && *e == new_epoch).expect("frames of the new epoch");
         assert!(first_state < first_snapshot && first_snapshot < first_frame, "{order:?}");
@@ -345,7 +357,11 @@ async fn seek_rebuilds_with_state_and_snapshot_before_frames() {
         let snap = seen.texts[n_before..].iter().find(|t| t["type"] == "comparison_snapshot" && t["epoch"] == new_epoch).unwrap();
         let pts = snap["points"].as_array().unwrap();
         assert!(pts.len() > 100, "prefix history {}", pts.len());
-        assert!(pts.last().unwrap()[0].as_i64().unwrap() <= target);
+        // history up to the publication (prefix + catch-up), all before the
+        // first frame of the new epoch
+        let first_pos = cf.iter().find(|f| f.epoch == new_epoch).unwrap().position_ns;
+        assert!(pts.last().unwrap()[0].as_i64().unwrap() <= first_pos);
+        assert!(pts.first().unwrap()[0].as_i64().unwrap() >= a);
         let _ = cf_before;
         r.stop().await;
     })

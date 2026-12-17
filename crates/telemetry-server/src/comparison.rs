@@ -410,12 +410,60 @@ pub struct CmpState {
     corr_seq: Vec<u64>,
     acc: [Vec<Vec<CmpPoint>>; 2],
     seq: [u64; 2],
+    /// A rebuild for (generation, epoch) is running on the comparison
+    /// worker; nothing of this epoch is sent until it is published.
+    pending: Option<Pending>,
     pub stats: CmpStats,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    /// Newest replay time reached while the rebuild ran (catch-up target).
+    want_to: i64,
+    /// The source ended while the rebuild ran.
+    finished: bool,
+}
+
+/// `(generation, epoch)` as one number: what a rebuild is valid for.
+pub fn ticket(generation: u32, epoch: u32) -> u64 {
+    (u64::from(generation) << 32) | u64::from(epoch)
+}
+
+/// A prefix rebuild to run off the hub lock (ADR-0007 amendment 1).
+#[derive(Debug)]
+pub struct RebuildJob {
+    pub prepared: Arc<Prepared>,
+    pub generation: u32,
+    pub epoch: u32,
+    pub position_ns: i64,
+    /// History buffers recycled from the previous state (capacity reuse).
+    hist: Vec<VecDeque<HPoint>>,
+}
+
+impl RebuildJob {
+    pub fn ticket(&self) -> u64 {
+        ticket(self.generation, self.epoch)
+    }
+
+    /// Run the bounded prefix replay. `cancelled` is polled between the
+    /// 2 s chunks; `None` when cancelled.
+    pub fn run(self, cancelled: &dyn Fn() -> bool) -> Option<CmpState> {
+        let mut st = CmpState {
+            generation: self.generation,
+            prepared: Some(self.prepared),
+            hist: self.hist,
+            ..CmpState::default()
+        };
+        st.rebuild_with(self.epoch, self.position_ns, cancelled)
+            .then_some(st)
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, serde::Serialize)]
 pub struct CmpStats {
     pub rebuilds: u64,
+    /// Longest catch-up after publishing a rebuild (under the hub lock).
+    pub catchup_us_max: u64,
     pub rebuild_us_max: u64,
     pub rebuild_us_last: u64,
     pub advance_us_total: u64,
@@ -495,9 +543,17 @@ pub fn decimate_block(p: &[CmpPoint], k: usize) -> (Vec<CmpPoint>, bool) {
 
 impl CmpState {
     pub fn status(&self) -> &str {
+        if self.pending.is_some() {
+            return "preparing";
+        }
         self.prepared
             .as_ref()
             .map_or("inactive", |p| p.status.as_str())
+    }
+
+    /// Whether a rebuild is outstanding.
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     pub fn active(&self) -> bool {
@@ -537,6 +593,9 @@ impl CmpState {
         let Some(p) = &self.prepared else {
             return Vec::new();
         };
+        if self.pending.is_some() {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for (k, s) in p.slots.iter().enumerate() {
             if s.lap.is_none() {
@@ -565,15 +624,118 @@ impl CmpState {
     }
 
     /// Install new inputs (selection or session change): next generation.
-    pub fn install(&mut self, p: Arc<Prepared>, epoch: u32, position_ns: i64) {
+    /// Returns the rebuild to run off the lock (`None`: nothing to build).
+    pub fn install(
+        &mut self,
+        p: Arc<Prepared>,
+        epoch: u32,
+        position_ns: i64,
+    ) -> Option<RebuildJob> {
         self.generation = self.generation.wrapping_add(1);
         self.prepared = Some(p);
-        self.rebuild(epoch, position_ns);
+        self.begin(epoch, position_ns)
     }
 
-    /// Rebuild at `position_ns` (epoch change) by bounded prefix replay.
-    pub fn rebuild(&mut self, epoch: u32, position_ns: i64) {
+    /// Start a rebuild for `epoch` at `position_ns`: the state is cleared
+    /// and marked pending; the returned job runs on the comparison worker.
+    pub fn begin(&mut self, epoch: u32, position_ns: i64) -> Option<RebuildJob> {
+        self.epoch = epoch;
+        self.engine = None;
+        self.map.clear();
+        self.run = None;
+        for h in &mut self.hist {
+            h.clear();
+        }
+        let n = self.prepared.as_ref().map_or(0, |p| p.slots.len());
+        self.revision = vec![0; n];
+        self.corr_seq = vec![0; n];
+        self.acc = [vec![Vec::new(); n], vec![Vec::new(); n]];
+        self.processed_to = position_ns;
+        self.pending = None;
+        let p = self.prepared.clone()?;
+        if p.status != "active" || p.speed.is_none() {
+            return None;
+        }
+        self.pending = Some(Pending {
+            want_to: position_ns,
+            finished: false,
+        });
+        Some(RebuildJob {
+            prepared: p,
+            generation: self.generation,
+            epoch,
+            position_ns,
+            hist: std::mem::take(&mut self.hist),
+        })
+    }
+
+    /// Publish a finished rebuild if it is still for the current
+    /// generation and epoch, then absorb what the replay delivered while it
+    /// ran. Returns `false` (and drops it) when it is obsolete.
+    pub fn complete(&mut self, mut b: CmpState) -> bool {
+        let Some(pend) = self.pending else {
+            return false;
+        };
+        if b.generation != self.generation || b.epoch != self.epoch {
+            return false;
+        }
+        self.engine = b.engine.take();
+        self.map = std::mem::take(&mut b.map);
+        self.hist = std::mem::take(&mut b.hist);
+        self.revision = std::mem::take(&mut b.revision);
+        self.corr_seq = std::mem::take(&mut b.corr_seq);
+        self.acc = std::mem::take(&mut b.acc);
+        self.run = b.run;
+        self.processed_to = b.processed_to;
+        self.pending = None;
+        self.stats.rebuilds += 1;
+        self.stats.rebuild_us_last = b.stats.rebuild_us_last;
+        self.stats.rebuild_us_max = self.stats.rebuild_us_max.max(b.stats.rebuild_us_last);
+        // catch-up: samples that arrived during the rebuild go into the
+        // history only (state and snapshots follow, then live frames)
         let t = std::time::Instant::now();
+        if pend.want_to > self.processed_to
+            && let (Some(p), true) = (self.prepared.clone(), self.engine.is_some())
+            && let Some(speed) = p.speed.as_ref()
+        {
+            let st = Streams {
+                speed,
+                yaw: p.yaw.as_ref(),
+                gear: p.gear.as_ref(),
+                fuel: p.fuel.as_ref(),
+            };
+            let mut ev = Vec::new();
+            if let Some(c) = self.engine.as_mut() {
+                drive(c, st, self.processed_to + 1, pend.want_to, &mut ev);
+            }
+            for e in ev {
+                self.absorb(e);
+            }
+            self.processed_to = pend.want_to;
+        }
+        if pend.finished
+            && let Some(c) = self.engine.as_mut()
+        {
+            let mut ev = Vec::new();
+            c.finish(false, &mut ev);
+            for e in ev {
+                self.absorb(e);
+            }
+        }
+        let us = t.elapsed().as_micros() as u64;
+        self.stats.catchup_us_max = self.stats.catchup_us_max.max(us);
+        true
+    }
+
+    /// Rebuild at `position_ns` synchronously (tests and offline tools).
+    pub fn rebuild(&mut self, epoch: u32, position_ns: i64) {
+        let _ = self.rebuild_with(epoch, position_ns, &|| false);
+    }
+
+    /// Bounded prefix replay at `position_ns`; `false` when cancelled.
+    fn rebuild_with(&mut self, epoch: u32, position_ns: i64, cancelled: &dyn Fn() -> bool) -> bool {
+        let t = std::time::Instant::now();
+        self.pending = None;
         self.epoch = epoch;
         self.engine = None;
         self.map.clear();
@@ -593,13 +755,13 @@ impl CmpState {
         self.acc = [vec![Vec::new(); n], vec![Vec::new(); n]];
         self.processed_to = position_ns;
         let Some(p) = self.prepared.clone() else {
-            return;
+            return true;
         };
         if p.status != "active" {
-            return;
+            return true;
         }
         let Some(speed) = p.speed.as_ref() else {
-            return;
+            return true;
         };
         let refs: Vec<Arc<ReferenceLap>> = p.slots.iter().filter_map(|s| s.lap.clone()).collect();
         self.map = p
@@ -649,6 +811,9 @@ impl CmpState {
         let mut ev = Vec::new();
         let mut a = from;
         while a <= position_ns {
+            if cancelled() {
+                return false;
+            }
             let b = a.saturating_add(PREFIX_CHUNK_NS - 1).min(position_ns);
             drive(&mut c, st, a, b, &mut ev);
             for e in ev.drain(..) {
@@ -661,6 +826,7 @@ impl CmpState {
         self.stats.rebuilds += 1;
         self.stats.rebuild_us_last = us;
         self.stats.rebuild_us_max = self.stats.rebuild_us_max.max(us);
+        true
     }
 
     /// Apply one event of the prefix replay to the history only (no
@@ -715,6 +881,10 @@ impl CmpState {
     /// messages (corrections, run events) in order.
     pub fn advance(&mut self, t_to: i64) -> Vec<Text> {
         let mut out = Vec::new();
+        if let Some(p) = self.pending.as_mut() {
+            p.want_to = p.want_to.max(t_to);
+            return out;
+        }
         if t_to <= self.processed_to {
             return out;
         }
@@ -746,6 +916,10 @@ impl CmpState {
     /// End of the source: close the run in progress.
     pub fn finish(&mut self) -> Vec<Text> {
         let mut out = Vec::new();
+        if let Some(p) = self.pending.as_mut() {
+            p.finished = true;
+            return out;
+        }
         let Some(p) = self.prepared.clone() else {
             return out;
         };

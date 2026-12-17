@@ -9,6 +9,7 @@ mod api2;
 pub mod assets;
 pub mod auth;
 pub mod catalog;
+pub mod cmpworker;
 pub mod comparison;
 pub mod config;
 pub mod diag;

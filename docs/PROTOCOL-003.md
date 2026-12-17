@@ -40,6 +40,15 @@ stored samples from the last comparable start boundary at or before the
 position, at most 1,200 s; otherwise it is unavailable until the next
 boundary). Nothing after the position is used.
 
+The rebuild runs on the server's comparison worker, not under the hub
+lock (ADR-0007 amendment 1). Immediately after the epoch change the client
+receives `comparison_state` with `status: "preparing"` and the new epoch
+(no snapshots, no frames). When the rebuild is published the client
+receives `comparison_state` (`active`) and the snapshots, then frames; the
+snapshots contain the history up to the publication position (prefix plus
+the samples delivered while the rebuild ran). A rebuild that became
+obsolete (newer epoch, selection or session) is never published.
+
 Comparison frames use their own replaceable slot (2 frames per client) and
 never displace telemetry frames. A `seq` jump means lost display frames.
 Corrections, run events, states and snapshots are reliable (queue of 32;
@@ -60,7 +69,7 @@ stationary, 9 run too long, 10 bridged gap, 11 invalid sample (texts:
 
 | Type | Fields |
 |---|---|
-| `comparison_state` | `epoch, generation, status (inactive, active, unavailable, store_not_migrated), session_id, reasons[], slots[{slot, role, reference_id, version, label, car, layout, kind, status (active, unavailable), reason, length_m, duration_s, tag}], run, method, horizon_m, rules, point_fields` |
+| `comparison_state` | `epoch, generation, status (inactive, preparing, active, unavailable, store_not_migrated), session_id, reasons[], slots[{slot, role, reference_id, version, label, car, layout, kind, status (active, unavailable), reason, length_m, duration_s, tag}], run, method, horizon_m, rules, point_fields` |
 | `comparison_snapshot` | `epoch, generation, slot, reference_id, version, run, revision, decimated, points[] (<= 2,048)` |
 | `comparison_correction` | `epoch, generation, slot, reference_id, run, revision, seq, t_from_ns, t_to_ns, truncated, decimated, points[] (<= 1,024)` |
 | `comparison_run` | `epoch, generation, run, event (start, end), t_ns`; end adds `reason, end_pair, final[{slot, delta_s, sigma_t_s, quality}]` |

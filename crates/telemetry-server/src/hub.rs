@@ -9,7 +9,8 @@
 
 use crate::auth::{Auth, Role, TokenHash};
 use crate::catalog::{Catalog, CatalogError, CatalogItem, ChannelInfo, channel_info};
-use crate::comparison::{CmpFrame, CmpState, Prepared};
+use crate::cmpworker::{CmpWorker, Publisher};
+use crate::comparison::{CmpFrame, CmpState, Prepared, ticket};
 use crate::config::SPEEDS;
 use crate::protocol::{
     FrameBlock, HubFrame, K_PER_FRAME, Text, V_INVALID, V_STALE, V_VALID, WireSample, decimate,
@@ -242,6 +243,9 @@ struct Inner {
     rate_window: Vec<(u64, i64, i64)>,
     observed_hz: Vec<f32>,
     /// Shared comparison (ADR-0007); rebuilt on every epoch change.
+    /// Incremented whenever a session is loaded or unloaded: a
+    /// preparation is valid only for the load it was made for.
+    load_seq: u64,
     cmp: CmpState,
 }
 
@@ -277,6 +281,12 @@ pub struct HubLimits {
 pub struct Hub {
     inner: Mutex<Inner>,
     control: tokio::sync::Mutex<()>,
+    /// Comparison rebuilds off the lock (ADR-0007 amendment 1).
+    pub cmpw: Arc<CmpWorker>,
+    /// Number of the newest comparison preparation request.
+    reload_seq: AtomicU64,
+    /// One preparation at a time.
+    reload_gate: tokio::sync::Mutex<()>,
     pub stats: HubStats,
     pub limits: HubLimits,
     start: Instant,
@@ -425,9 +435,22 @@ fn valid_command_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+impl Publisher for Hub {
+    fn publish(&self, t: u64, built: CmpState) -> (bool, u64) {
+        let mut i = self.lock();
+        let held = Instant::now();
+        if ticket(i.cmp.generation, i.cmp.epoch) != t || !i.cmp.complete(built) {
+            return (false, held.elapsed().as_micros() as u64);
+        }
+        let texts = self.cmp_resync_texts(&i);
+        self.broadcast_cmp(&mut i, texts);
+        (true, held.elapsed().as_micros() as u64)
+    }
+}
+
 impl Hub {
     pub fn new(catalog: Arc<Catalog>, auth: Arc<Auth>, limits: HubLimits) -> Arc<Hub> {
-        Arc::new(Hub {
+        let hub = Arc::new(Hub {
             inner: Mutex::new(Inner {
                 lifecycle: Lifecycle::Idle,
                 paused: false,
@@ -449,14 +472,20 @@ impl Hub {
                 rate_window: Vec::new(),
                 observed_hz: Vec::new(),
                 cmp: CmpState::default(),
+                load_seq: 0,
             }),
             control: tokio::sync::Mutex::new(()),
+            cmpw: Arc::new(CmpWorker::default()),
+            reload_seq: AtomicU64::new(0),
+            reload_gate: tokio::sync::Mutex::new(()),
             stats: HubStats::default(),
             limits,
             start: Instant::now(),
             catalog,
             auth,
-        })
+        });
+        hub.cmpw.start(Arc::downgrade(&hub));
+        hub
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -649,47 +678,81 @@ impl Hub {
         v
     }
 
-    /// Rebuild the comparison for the current epoch and position (prefix
-    /// reconstruction) and send state + snapshots before any frame of the
-    /// new epoch.
+    /// The comparison follows a new epoch: the prefix rebuild runs on the
+    /// comparison worker; clients get the `preparing` state now and state
+    /// plus snapshots when the rebuild is published (before any frame of
+    /// the new epoch).
     fn cmp_resync(&self, i: &mut Inner) {
         if i.cmp.epoch != i.epoch {
             let (e, p) = (i.epoch, i.position_ns);
-            i.cmp.rebuild(e, p);
+            let job = i.cmp.begin(e, p);
+            self.cmpw.set_latest(ticket(i.cmp.generation, i.cmp.epoch));
+            if let Some(j) = job {
+                self.cmpw.submit(j);
+            }
         }
         let t = self.cmp_resync_texts(i);
         self.broadcast_cmp(i, t);
     }
 
-    /// Install a freshly prepared comparison (selection or session change).
-    pub fn install_comparison(&self, p: Prepared) {
+    /// Install a freshly prepared comparison (selection or session change)
+    /// if `request` is still the newest preparation request and the
+    /// session load it was prepared for is still current. Returns whether
+    /// it was installed.
+    pub fn install_comparison(&self, p: Prepared, request: u64, load_seq: u64) -> bool {
         let mut i = self.lock();
+        if self.reload_seq.load(Ordering::SeqCst) != request || i.load_seq != load_seq {
+            return false; // superseded by a newer request or another load
+        }
         let current = i.session.as_ref().map(|s| s.id.as_str().to_string());
         if p.session_id.is_some() && p.session_id != current {
-            return; // prepared for a session that is no longer loaded
+            return false;
         }
         for c in i.clients.values() {
             c.slot.clear_cmp();
         }
         let (e, pos) = (i.epoch, i.position_ns);
-        i.cmp.install(Arc::new(p), e, pos);
+        let job = i.cmp.install(Arc::new(p), e, pos);
+        self.cmpw.set_latest(ticket(i.cmp.generation, i.cmp.epoch));
+        if let Some(j) = job {
+            self.cmpw.submit(j);
+        }
         let t = self.cmp_resync_texts(&i);
         self.broadcast_cmp(&mut i, t);
+        true
     }
 
-    /// Prepare (blocking worker) and install the comparison for the loaded
-    /// session and the stored selection.
+    /// Start a preparation request: its number and the current load.
+    #[doc(hidden)]
+    pub fn begin_reload(&self) -> (u64, u64, Option<Arc<Session>>) {
+        let request = self.reload_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let i = self.lock();
+        (
+            request,
+            i.load_seq,
+            i.session.as_ref().map(|s| s.session.clone()),
+        )
+    }
+
+    /// Prepare (blocking worker, one at a time) and install the comparison
+    /// for the loaded session and the stored selection. A request
+    /// superseded while it waits is skipped; a result superseded while it
+    /// was prepared is dropped (ADR-0007 amendment 1).
     pub async fn reload_comparison(self: &Arc<Self>) {
-        let session = self.lock().session.as_ref().map(|s| s.session.clone());
+        let request = self.reload_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _gate = self.reload_gate.lock().await;
+        if self.reload_seq.load(Ordering::SeqCst) != request {
+            return; // a newer request follows and will prepare
+        }
+        let (load_seq, session) = {
+            let i = self.lock();
+            (i.load_seq, i.session.as_ref().map(|s| s.session.clone()))
+        };
         let root = self.catalog.root().to_path_buf();
-        // Preparation and the prefix rebuild done by the installation are
-        // CPU work: both run on a blocking worker, never on an async worker.
         let hub = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || {
             let p = crate::comparison::prepare(&root, session.as_deref());
-            hub.install_comparison(p);
-            // The previous preparation and the rebuild buffers are freed.
-            crate::memory::release_free();
+            hub.install_comparison(p, request, load_seq);
         })
         .await;
     }
@@ -1416,6 +1479,7 @@ impl Hub {
         {
             let mut i = self.lock();
             i.generation += 1;
+            i.load_seq += 1;
             i.session = None;
             i.lifecycle = Lifecycle::Loading;
             i.error = None;
@@ -1466,6 +1530,9 @@ impl Hub {
         let g = i.cmp.generation;
         i.cmp = CmpState::default();
         i.cmp.generation = g.wrapping_add(1);
+        i.load_seq += 1;
+        // a rebuild for the previous session is obsolete now
+        self.cmpw.set_latest(ticket(i.cmp.generation, i.cmp.epoch));
         i.session = Some(LoadedSession {
             id,
             session: Arc::new(session),
@@ -1594,6 +1661,9 @@ impl Hub {
     /// Stop the source and close every client. Returns whether the replay
     /// stopped within the bound.
     pub async fn shutdown(&self) -> bool {
+        // cancel a running rebuild (next 2 s chunk) and stop the worker
+        let w = self.cmpw.clone();
+        let _ = tokio::task::spawn_blocking(move || w.shutdown()).await;
         let stopped = self.stop_current().await;
         let i = self.lock();
         for c in i.clients.values() {
@@ -1676,6 +1746,7 @@ impl Hub {
                 "generation": i.cmp.generation,
                 "epoch": i.cmp.epoch,
                 "stats": i.cmp.stats,
+                "worker": self.cmpw.stats(),
             },
             "process": process,
         })
