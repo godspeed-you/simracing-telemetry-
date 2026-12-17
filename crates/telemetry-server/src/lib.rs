@@ -14,6 +14,7 @@ pub mod config;
 pub mod diag;
 mod http;
 pub mod hub;
+pub mod memory;
 mod net;
 pub mod protocol;
 mod ws;

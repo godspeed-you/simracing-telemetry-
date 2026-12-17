@@ -16,9 +16,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
-use telemetry_analysis::align::{
-    CmpPoint, Comparator, Emit, Params, Streams, drive, fold_run, run_at,
-};
+use telemetry_analysis::align::{CmpPoint, Comparator, Emit, Params, Streams, drive};
 use telemetry_analysis::reference::ReferenceLap;
 use telemetry_analysis::roles::{Role, resolve};
 use telemetry_analysis::series::Series;
@@ -26,7 +24,7 @@ use telemetry_analysis::{Quality, rule_versions};
 use telemetry_core::session::Session;
 use telemetry_reference::Library;
 use telemetry_reference::intervals::classify_sessions;
-use telemetry_reference::refs::{Identity, load, validate};
+use telemetry_reference::refs::{Identity, load, validate_all};
 use telemetry_storage::{Store, StoreOptions};
 
 /// References per shared comparison.
@@ -40,6 +38,8 @@ pub const MAX_CORRECTION_POINTS: usize = 1024;
 pub const MAX_HISTORY: usize = 40_000;
 /// Longest prefix replayed to rebuild after a seek (ns).
 pub const MAX_PREFIX_NS: i64 = 1_200_000_000_000;
+/// Source time per chunk of the prefix replay (bounds transient memory).
+pub const PREFIX_CHUNK_NS: i64 = 2_000_000_000;
 
 #[derive(Clone, Debug)]
 pub struct RefSlot {
@@ -100,7 +100,19 @@ pub fn prepare(root: &Path, session: Option<&Session>) -> Prepared {
         status: "inactive".into(),
         ..Prepared::default()
     };
-    let store = match Store::open_read_only(root, StoreOptions::default()) {
+    // A short per-operation write handle lets derived results (interval
+    // facts, reference arrays) be cached (ADR-0005 §7); a busy writer or a
+    // v1 store falls back to read-only (nothing is cached then).
+    let writable = Store::open(
+        root,
+        StoreOptions {
+            lock_timeout: std::time::Duration::from_millis(200),
+            min_free_bytes: 0,
+            ..StoreOptions::default()
+        },
+    )
+    .map(|(s, _)| s);
+    let store = match writable.or_else(|_| Store::open_read_only(root, StoreOptions::default())) {
         Ok(s) => s,
         Err(_) => {
             p.status = "unavailable".into();
@@ -178,10 +190,26 @@ pub fn prepare(root: &Path, session: Option<&Session>) -> Prepared {
                 .push("no comparable start boundary in this session".into());
         }
     }
+    // validate the selected references in one pass (metadata only)
+    let rows: Vec<_> = sel
+        .iter()
+        .take(MAX_SLOTS)
+        .filter_map(|s| lib.store.reference(&s.reference_id).ok().flatten())
+        .collect();
+    let checks = validate_all(&mut lib, &rows);
+    let check_of = |id: &str| -> Option<String> {
+        match &checks {
+            Ok(v) => rows
+                .iter()
+                .position(|r| r.id == id)
+                .and_then(|k| v[k].clone()),
+            Err(e) => Some(crate::catalog::redact_text(&e.to_string())),
+        }
+    };
     for s in sel.iter().take(MAX_SLOTS) {
-        let row = match lib.store.reference(&s.reference_id) {
-            Ok(Some(r)) => r,
-            _ => {
+        let row = match rows.iter().find(|r| r.id == s.reference_id).cloned() {
+            Some(r) => r,
+            None => {
                 p.slots.push(RefSlot {
                     id: s.reference_id.clone(),
                     version: 0,
@@ -208,10 +236,7 @@ pub fn prepare(root: &Path, session: Option<&Session>) -> Prepared {
             tag: tag_of(&row.id),
         };
         let ident: Option<Identity> = serde_json::from_str(&row.identity_json).ok();
-        slot.reason = match validate(&mut lib, &row) {
-            Ok(r) => r,
-            Err(e) => Some(crate::catalog::redact_text(&e.to_string())),
-        };
+        slot.reason = check_of(&row.id);
         if slot.reason.is_none() && row.kind != "full" {
             slot.reason = Some("partial-inspection references are offline only".into());
         }
@@ -275,6 +300,81 @@ pub fn prepare(root: &Path, session: Option<&Session>) -> Prepared {
     p
 }
 
+/// Compact history point (48 bytes instead of ~120 for `CmpPoint`):
+/// progress and delta stay f64 (exact for the equivalence tests), the
+/// display-only scales are f32 (NaN = none).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HPoint {
+    t_ns: i64,
+    u: f64,
+    delta: f64,
+    dv: f32,
+    h: f32,
+    st: f32,
+    sv: f32,
+    q: Quality,
+    r: telemetry_analysis::Reason,
+}
+
+impl HPoint {
+    fn of(p: &CmpPoint) -> HPoint {
+        let f = |x: Option<f64>| x.map_or(f32::NAN, |v| v as f32);
+        HPoint {
+            t_ns: p.t_ns,
+            u: p.u_m.unwrap_or(f64::NAN),
+            delta: p.delta_s.unwrap_or(f64::NAN),
+            dv: f(p.dv_mps),
+            h: f(p.h_m),
+            st: f(p.sigma_t_s),
+            sv: f(p.sigma_v_mps),
+            q: p.quality,
+            r: p.reason,
+        }
+    }
+
+    fn to_cmp(self) -> CmpPoint {
+        let o = |x: f64| x.is_finite().then_some(x);
+        let o32 = |x: f32| x.is_finite().then_some(f64::from(x));
+        CmpPoint {
+            t_ns: self.t_ns,
+            d_m: 0.0,
+            u_m: o(self.u),
+            quality: self.q,
+            reason: self.r,
+            h_m: o32(self.h),
+            delta_s: o(self.delta),
+            sigma_t_s: o32(self.st),
+            dv_mps: o32(self.dv),
+            sigma_v_mps: o32(self.sv),
+        }
+    }
+}
+
+/// Indices kept when thinning `n` points to at most `max` (first, last,
+/// every quality change, evenly spaced); never interpolates.
+fn thin_idx(n: usize, q: impl Fn(usize) -> Quality, max: usize) -> Vec<usize> {
+    if n <= max {
+        return (0..n).collect();
+    }
+    let mut keep = vec![0, n - 1];
+    for i in 1..n {
+        if q(i) != q(i - 1) {
+            keep.push(i - 1);
+            keep.push(i);
+        }
+    }
+    let budget = max.saturating_sub(keep.len()).max(2);
+    let step = n.div_ceil(budget);
+    keep.extend((0..n).step_by(step.max(1)));
+    keep.sort_unstable();
+    keep.dedup();
+    keep.truncate(max);
+    if let Some(l) = keep.last_mut() {
+        *l = n - 1;
+    }
+    keep
+}
+
 /// One comparison frame (binary message type 2), shared per rate.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CmpFrame {
@@ -305,7 +405,7 @@ pub struct CmpState {
     map: Vec<usize>,
     processed_to: i64,
     run: Option<u32>,
-    hist: Vec<VecDeque<CmpPoint>>,
+    hist: Vec<VecDeque<HPoint>>,
     revision: Vec<u32>,
     corr_seq: Vec<u64>,
     acc: [Vec<Vec<CmpPoint>>; 2],
@@ -351,23 +451,13 @@ pub fn thin(p: &[CmpPoint], max: usize) -> (Vec<CmpPoint>, bool) {
     if p.len() <= max {
         return (p.to_vec(), false);
     }
-    let mut keep = vec![0, p.len() - 1];
-    for i in 1..p.len() {
-        if p[i].quality != p[i - 1].quality {
-            keep.push(i - 1);
-            keep.push(i);
-        }
-    }
-    let budget = max.saturating_sub(keep.len()).max(2);
-    let step = p.len().div_ceil(budget);
-    keep.extend((0..p.len()).step_by(step.max(1)));
-    keep.sort_unstable();
-    keep.dedup();
-    keep.truncate(max);
-    if let Some(l) = keep.last_mut() {
-        *l = p.len() - 1;
-    }
-    (keep.into_iter().map(|i| p[i]).collect(), true)
+    (
+        thin_idx(p.len(), |i| p[i].quality, max)
+            .into_iter()
+            .map(|i| p[i])
+            .collect(),
+        true,
+    )
 }
 
 /// Display decimation for one frame block: first, last and the extremes of
@@ -418,7 +508,7 @@ impl CmpState {
     pub fn history(&self, slot: usize) -> Vec<CmpPoint> {
         self.hist
             .get(slot)
-            .map(|h| h.iter().copied().collect())
+            .map(|h| h.iter().map(|x| x.to_cmp()).collect())
             .unwrap_or_default()
     }
 
@@ -452,12 +542,11 @@ impl CmpState {
             if s.lap.is_none() {
                 continue;
             }
-            let h: Vec<CmpPoint> = self
-                .hist
-                .get(k)
-                .map(|h| h.iter().copied().collect())
-                .unwrap_or_default();
-            let (pts, thinned) = thin(&h, MAX_SNAPSHOT_POINTS);
+            let empty = VecDeque::new();
+            let h = self.hist.get(k).unwrap_or(&empty);
+            let idx = thin_idx(h.len(), |i| h[i].q, MAX_SNAPSHOT_POINTS);
+            let thinned = idx.len() < h.len();
+            let pts: Vec<CmpPoint> = idx.into_iter().map(|i| h[i].to_cmp()).collect();
             let v = json!({
                 "type": "comparison_snapshot",
                 "epoch": self.epoch,
@@ -490,7 +579,15 @@ impl CmpState {
         self.map.clear();
         self.run = None;
         let n = self.prepared.as_ref().map_or(0, |p| p.slots.len());
-        self.hist = vec![VecDeque::new(); n];
+        // reuse the history buffers (keeps their capacity: no repeated
+        // large reallocations on every seek)
+        if self.hist.len() == n {
+            for h in &mut self.hist {
+                h.clear();
+            }
+        } else {
+            self.hist = vec![VecDeque::new(); n];
+        }
         self.revision = vec![0; n];
         self.corr_seq = vec![0; n];
         self.acc = [vec![Vec::new(); n], vec![Vec::new(); n]];
@@ -539,47 +636,79 @@ impl CmpState {
             ),
         };
         let mut c = Comparator::new(Params::default(), refs, bounds, None);
-        let mut ev = Vec::new();
         let st = Streams {
             speed,
             yaw: p.yaw.as_ref(),
             gear: p.gear.as_ref(),
             fuel: p.fuel.as_ref(),
         };
-        if position_ns >= from {
-            drive(&mut c, st, from, position_ns, &mut ev);
-        }
-        // history of the run in progress (if any)
-        let last_start = ev.iter().rev().find_map(|e| match e {
-            Emit::RunStart { t_ns, run } => Some((*t_ns, *run)),
-            _ => None,
-        });
-        let ended = last_start.is_some_and(|(_, r)| {
-            ev.iter()
-                .any(|e| matches!(e, Emit::RunEnd { run, .. } if *run == r))
-        });
-        if let Some((t0, r)) = last_start.filter(|_| !ended) {
-            let runs = fold_run(&ev, self.map.len(), run_at(&ev, t0).unwrap_or(r));
-            for (k, pts) in runs.into_iter().enumerate() {
-                let s = self.map[k];
-                let skip = pts.len().saturating_sub(MAX_HISTORY);
-                self.hist[s] = pts.into_iter().skip(skip).collect();
+        // Stream the prefix in short chunks of source time straight into the
+        // bounded history: collecting every emitted point and correction of
+        // a long prefix first allocated hundreds of MB transiently (30-min
+        // soak). Chunked driving gives the same events as one call.
+        let mut ev = Vec::new();
+        let mut a = from;
+        while a <= position_ns {
+            let b = a.saturating_add(PREFIX_CHUNK_NS - 1).min(position_ns);
+            drive(&mut c, st, a, b, &mut ev);
+            for e in ev.drain(..) {
+                self.absorb(e);
             }
-            self.run = Some(r);
-            for e in &ev {
-                if let Emit::Correction { run, correction } = e
-                    && *run == r
-                {
-                    let s = self.map[correction.slot];
-                    self.revision[s] = self.revision[s].max(correction.revision);
-                }
-            }
+            a = b.saturating_add(1);
         }
         self.engine = Some(c);
         let us = t.elapsed().as_micros() as u64;
         self.stats.rebuilds += 1;
         self.stats.rebuild_us_last = us;
         self.stats.rebuild_us_max = self.stats.rebuild_us_max.max(us);
+    }
+
+    /// Apply one event of the prefix replay to the history only (no
+    /// messages, no frames): the history is that of the run in progress.
+    fn absorb(&mut self, e: Emit) {
+        match e {
+            Emit::RunStart { run, .. } => {
+                self.run = Some(run);
+                for h in &mut self.hist {
+                    h.clear();
+                }
+                self.revision.iter_mut().for_each(|r| *r = 0);
+            }
+            Emit::RunEnd { .. } => {
+                self.run = None;
+                for h in &mut self.hist {
+                    h.clear();
+                }
+                self.revision.iter_mut().for_each(|r| *r = 0);
+            }
+            Emit::Point { slot, point, .. } => {
+                let h = &mut self.hist[self.map[slot]];
+                match h.back_mut() {
+                    Some(l) if l.t_ns == point.t_ns => *l = HPoint::of(&point),
+                    _ => {
+                        h.push_back(HPoint::of(&point));
+                        if h.len() > MAX_HISTORY {
+                            h.pop_front();
+                        }
+                    }
+                }
+            }
+            Emit::Correction { correction, .. } => {
+                let s = self.map[correction.slot];
+                if correction.revision <= self.revision[s] {
+                    return;
+                }
+                self.revision[s] = correction.revision;
+                let h = &mut self.hist[s];
+                for q in &correction.points {
+                    let k = h.partition_point(|x| x.t_ns < q.t_ns);
+                    if k < h.len() && h[k].t_ns == q.t_ns {
+                        h[k] = HPoint::of(q);
+                    }
+                }
+            }
+            Emit::Match { .. } => {}
+        }
     }
 
     /// Consume stored samples up to `t_to` (inclusive). Returns reliable
@@ -650,9 +779,9 @@ impl CmpState {
                 }
                 let h = &mut self.hist[s];
                 match h.back_mut() {
-                    Some(l) if l.t_ns == point.t_ns => *l = point,
+                    Some(l) if l.t_ns == point.t_ns => *l = HPoint::of(&point),
                     _ => {
-                        h.push_back(point);
+                        h.push_back(HPoint::of(&point));
                         if h.len() > MAX_HISTORY {
                             h.pop_front();
                         }
@@ -670,7 +799,7 @@ impl CmpState {
                 for q in &correction.points {
                     let k = h.partition_point(|x| x.t_ns < q.t_ns);
                     if k < h.len() && h[k].t_ns == q.t_ns {
-                        h[k] = *q;
+                        h[k] = HPoint::of(q);
                     }
                 }
                 self.stats.corrections += 1;
@@ -709,7 +838,7 @@ impl CmpState {
                     .enumerate()
                     .filter(|(k, _)| p.slots[*k].lap.is_some())
                     .map(|(k, h)| {
-                        let l = h.back();
+                        let l = h.back().map(|x| x.to_cmp());
                         json!({
                             "slot": k,
                             "delta_s": l.and_then(|q| q.delta_s.filter(|_| end_pair && q.quality == Quality::Anchored)).map(|d| (d * 1e4).round() / 1e4),

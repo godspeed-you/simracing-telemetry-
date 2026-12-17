@@ -15,6 +15,8 @@ interface RefFx {
   a: string;
   b: string;
   refs: string[];
+  /** consistent interval keys of session A */
+  lapsA: string[];
 }
 
 function cli(args: string[]): string {
@@ -49,7 +51,11 @@ function buildStore(simulator?: string): RefFx {
     refs.push(/reference (r-[0-9a-f]{16})/.exec(out)![1]!);
   }
   cli(['reference', 'select', ...refs, '--store', store]);
-  return { store, a: ids[0]!, b: ids[1]!, refs };
+  // a partial-inspection reference over 40 s of A's first consistent lap
+  const k0 = cons(ids[0]!)[0]!;
+  const t0 = Number(k0.split(':')[1]) / 1e9;
+  cli(['reference', 'partial', ids[0]!, k0, '--from', String(t0 + 5), '--to', String(t0 + 45), '--label', 'A lap 1 partial', '--store', store]);
+  return { store, a: ids[0]!, b: ids[1]!, refs, lapsA: cons(ids[0]!) };
 }
 
 async function compareLive(page: Page): Promise<void> {
@@ -88,6 +94,12 @@ test.describe('reference widgets (synthetic)', () => {
     const tr = page.locator('[data-widget=cmp-trace-delta]');
     await expect(tr).toContainText('Primary dashed');
     await expect(tr).toContainText('Overlay 3');
+    // linked cursor: hovering one reference trace shows the readout in both
+    const box = await tr.locator('canvas').boundingBox();
+    await page.mouse.move(box!.x + box!.width * 0.6, box!.y + box!.height / 2);
+    await expect(page.locator('[data-widget=cmp-trace-speed] .readout')).toBeVisible({ timeout: 5_000 });
+    await expect(tr.locator('.readout')).toBeVisible();
+    await page.mouse.move(0, 0);
     // keyboard: the state badge opens its details
     await delta.locator('button.badge').focus();
     await page.keyboard.press('Enter');
@@ -101,7 +113,7 @@ test.describe('reference widgets (synthetic)', () => {
     await waitLive(page);
     await compareLive(page);
     const ev = page.locator('[data-widget=cmp-events]');
-    await ev.locator('select').selectOption({ index: 2 });
+    await ev.getByLabel('Interval').selectOption({ index: 2 });
     await ev.getByRole('button', { name: 'Compare' }).click();
     await expect(ev.locator('table').first()).toBeVisible({ timeout: 20_000 });
     await expect(ev).toContainText('A0');
@@ -121,6 +133,29 @@ test.describe('reference widgets (synthetic)', () => {
     expect(csv.split('\n')[0]).toBe('slot,reference,t_s,d_m,u_m,quality,reason,h_m,delta_s,sigma_t_s,dv_mps,sigma_v_mps');
     for (const d of downloads) expect(readFileSync(d.path, 'utf8')).not.toMatch(/\/tmp\/|\\\\|a\.ld|b\.ld/);
     await shot(page, 'compare-events');
+    check();
+  });
+
+  test('partial inspection is a separate comparison type with refusal reasons', async ({ page }) => {
+    const check = guard(page, srv.url.slice(0, -1), [/Failed to load resource/]);
+    await page.goto(srv.url);
+    await waitLive(page);
+    await compareLive(page);
+    const ev = page.locator('[data-widget=cmp-events]');
+    const lap3 = fx.lapsA[2]!;
+    await ev.getByLabel('Interval').selectOption(lap3);
+    await ev.getByLabel('Comparison type').selectOption('partial');
+    await expect(ev.getByLabel('Partial-inspection reference')).toContainText('A lap 1 partial');
+    // a start outside the chosen interval is refused with the reason
+    await ev.getByLabel('Current start (s since recording start)').fill('1');
+    await ev.getByRole('button', { name: 'Compare' }).click();
+    await expect(ev).toContainText('outside the interval', { timeout: 15_000 });
+    // a start inside it runs the partial comparison: no interval delta
+    const start = Number(lap3.split(':')[1]) / 1e9 + 5;
+    await ev.getByLabel('Current start (s since recording start)').fill(String(start));
+    await ev.getByRole('button', { name: 'Compare' }).click();
+    await expect(ev).toContainText('partial inspection: no whole-run delta', { timeout: 20_000 });
+    await expect(ev).toContainText('interval Δ —');
     check();
   });
 
@@ -156,6 +191,7 @@ test.describe('operator selection and G-G units', () => {
   test('operator applies a selection; viewer state follows', async ({ browser }) => {
     const f = buildStore('Assetto Corsa EVO');
     const s = await startServer({ store: f.store, session: f.a, control: true });
+    try {
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
     await page.goto(s.url);
@@ -173,19 +209,24 @@ test.describe('operator selection and G-G units', () => {
     await page.selectOption('#profile-select', 'preset-engineer');
     await expect(page.locator('[data-widget=eng-gg]')).toContainText('g (inferred, export label m/s2, unverified)');
     await ctx.close();
-    await s.stop();
+    } finally {
+      await s.stop();
+    }
   });
 
   test('G-G without the simulator assertion shows the source unit unconverted', async ({ browser }) => {
     const f = buildStore();
     const s = await startServer({ store: f.store, session: f.a });
-    const page = await browser.newPage();
-    await page.goto(s.url);
-    await waitLive(page);
-    await page.selectOption('#profile-select', 'preset-engineer');
-    await expect(page.locator('[data-widget=eng-gg]')).toContainText('source unit m/s2 (unverified)');
-    await page.close();
-    await s.stop();
+    try {
+      const page = await browser.newPage();
+      await page.goto(s.url);
+      await waitLive(page);
+      await page.selectOption('#profile-select', 'preset-engineer');
+      await expect(page.locator('[data-widget=eng-gg]')).toContainText('source unit m/s2 (unverified)');
+      await page.close();
+    } finally {
+      await s.stop();
+    }
   });
 });
 
@@ -195,6 +236,7 @@ for (const [w, h] of [[800, 480], [1280, 800], [1920, 1080], [2560, 1440], [480,
     test(`Compare and Drive at ${w}x${h} @${dpr}x (synthetic)`, async ({ browser }) => {
       const f = fx ?? buildStore();
       const s = await startServer({ store: f.store, session: f.a, autoplay: true, speed: 10 });
+      try {
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: dpr });
       const page = await ctx.newPage();
       const check = guard(page, s.url.slice(0, -1));
@@ -217,7 +259,9 @@ for (const [w, h] of [[800, 480], [1280, 800], [1920, 1080], [2560, 1440], [480,
       await shot(page, 'drive-delta');
       check();
       await ctx.close();
-      await s.stop();
+      } finally {
+        await s.stop();
+      }
     });
   }
 }

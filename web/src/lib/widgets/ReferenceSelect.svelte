@@ -22,6 +22,8 @@
   let msg = $state<string | null>(null);
   let busy = $state(false);
   let label = $state('');
+  let pFrom = $state(0);
+  let pTo = $state(0);
   let layoutSlug = $state('');
   let confirming = $state<string | null>(null);
   let nonce = $state(0);
@@ -144,7 +146,7 @@
         </div>
       {/if}
       <table>
-        <thead><tr><th>#</th><th>Class</th><th>Duration*</th><th>Distance</th><th>Boundaries</th><th>Why</th>{#if operator}<th></th>{/if}</tr></thead>
+        <thead><tr><th>#</th><th>Class</th><th>Duration*</th><th>Distance</th><th>Boundaries</th>{#if operator}<th></th>{/if}</tr></thead>
         <tbody>
           {#each a.intervals as i (i.key)}
             <tr>
@@ -153,16 +155,29 @@
               <td class="tabular">{sec(i.duration_ns)} s</td>
               <td class="tabular">{i.distance_m === null ? '—' : `${(i.distance_m / 1000).toFixed(2)} km`}</td>
               <td>{i.start.source} → {i.end.source}</td>
-              <td class="why" title={i.reasons.join('; ')}>{i.reasons[0] ?? ''}{i.reasons.length > 1 ? ` (+${i.reasons.length - 1} more)` : ''}</td>
               {#if operator}
                 <td>
                   {#if i.class === 'consistent'}
                     <input class="lbl" aria-label="Label for a reference from interval {i.index}" placeholder="label" bind:value={label} />
                     <button class="btn tiny" disabled={busy} onclick={() => act(() => api2.createReference({ session_id: sessionId!, interval_key: i.key, label }), 'reference created')}>Create reference</button>
+                  {:else if i.start.source !== 'edge'}
+                    {#if confirming === `partial:${i.key}`}
+                      <input class="sec" type="number" step="0.1" aria-label="Partial from (s)" bind:value={pFrom} />–<input class="sec" type="number" step="0.1" aria-label="Partial to (s)" bind:value={pTo} />
+                      <button class="btn tiny" disabled={busy || !(pTo > pFrom)} onclick={() => act(() => api2.createReference({ session_id: sessionId!, interval_key: i.key, label: label || 'partial', partial: [Math.round(pFrom * 1e9), Math.round(pTo * 1e9)] }), 'partial-inspection reference created (offline only)')}>Create partial</button>
+                    {:else}
+                      <button class="btn tiny" title="Partial-inspection reference over a span you choose (offline only, never a lap)" onclick={() => { pFrom = Math.ceil(i.start.t_ns / 1e8) / 10; pTo = Math.floor(Math.min(i.end.t_ns, i.start.t_ns + 60e9) / 1e8) / 10; confirming = `partial:${i.key}`; }}>Partial…</button>
+                    {/if}
                   {/if}
                 </td>
               {/if}
             </tr>
+            {#if i.reasons.length}
+              <!-- The classification reason on its own full-width line, so it stays readable in a narrow sidebar. -->
+              <tr class="whyrow">
+                <td></td>
+                <td class="why" colspan={operator ? 5 : 4} title={i.reasons.join('; ')}>Why: {i.reasons[0]}{i.reasons.length > 1 ? ` (+${i.reasons.length - 1} more)` : ''}</td>
+              </tr>
+            {/if}
           {/each}
         </tbody>
       </table>
@@ -179,11 +194,14 @@
   .refselect .scroll { overflow: auto; flex: 1 1 auto; min-height: 0; -webkit-overflow-scrolling: touch; }
   .refselect table { border-collapse: collapse; width: 100%; font-size: 12px; }
   .refselect th, .refselect td { text-align: left; padding: 2px 5px; border-bottom: 1px solid var(--grid, #1f2733); vertical-align: top; }
-  .refselect td.why { white-space: normal; min-width: 12em; color: var(--muted); }
+  .refselect td.why { white-space: normal; overflow-wrap: anywhere; color: var(--muted); padding-top: 0; }
+  .refselect tr:has(+ tr.whyrow) td { border-bottom: none; }
+  .refselect td.tabular { white-space: nowrap; }
   .refselect tr.excluded td { color: var(--muted); }
   .refselect .slots { margin: 2px 0 6px 1.2em; padding: 0; font-size: 12px; }
   .refselect h4 { margin: 8px 0 2px; font-size: 12px; }
   .refselect .row { display: flex; gap: 6px; margin: 4px 0; flex-wrap: wrap; }
   .refselect input.lbl { width: 6em; }
+  .refselect input.sec { width: 5em; }
   .muted { color: var(--muted); }
 </style>

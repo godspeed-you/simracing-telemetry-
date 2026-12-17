@@ -43,6 +43,21 @@ fn r03_pairs_of_consistent_intervals() {
         .iter()
         .map(|(s, iv)| create_full(&mut lib, s, &iv.key, "r03", "r03").unwrap())
         .collect();
+    // R05: loaded reference arrays per representative ~20.7 km lap
+    for r in &refs {
+        let lap = load(&mut lib, r).unwrap();
+        println!(
+            "reference {} : {:.1} m, {} anchors, {} traces, arrays {} B (limit {} B), encoded {} B",
+            &r.session_id[2..],
+            lap.length_m,
+            lap.anchors.len(),
+            lap.traces.len(),
+            lap.bytes(),
+            telemetry_analysis::reference::MAX_REFERENCE_BYTES,
+            lap.encode().len()
+        );
+        assert!(lap.bytes() <= telemetry_analysis::reference::MAX_REFERENCE_BYTES);
+    }
     let mut worst = (usize::MAX, 0.0f64, 0.0f64);
     let mut fails = Vec::new();
     for i in 0..cons.len() {

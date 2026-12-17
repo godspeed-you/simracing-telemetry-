@@ -682,13 +682,16 @@ impl Hub {
     pub async fn reload_comparison(self: &Arc<Self>) {
         let session = self.lock().session.as_ref().map(|s| s.session.clone());
         let root = self.catalog.root().to_path_buf();
-        let p = tokio::task::spawn_blocking(move || {
-            crate::comparison::prepare(&root, session.as_deref())
+        // Preparation and the prefix rebuild done by the installation are
+        // CPU work: both run on a blocking worker, never on an async worker.
+        let hub = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            let p = crate::comparison::prepare(&root, session.as_deref());
+            hub.install_comparison(p);
+            // The previous preparation and the rebuild buffers are freed.
+            crate::memory::release_free();
         })
         .await;
-        if let Ok(p) = p {
-            self.install_comparison(p);
-        }
     }
 
     pub fn comparison_state(&self) -> serde_json::Value {

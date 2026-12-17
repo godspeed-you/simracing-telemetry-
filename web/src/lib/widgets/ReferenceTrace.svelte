@@ -23,6 +23,8 @@
   let size = $state({ w: 0, h: 0 });
   let visible = $state(true);
   let hoverX = $state<number | null>(null);
+  // last drawn x-range, to map pointer positions to reference distance
+  let range = { x0: 0, x1: 1, rx: 40, rw: 1 };
   let readout = $state('');
 
   const metric = $derived(cfgStr(inst.config, 'metric', 'delta'));
@@ -106,7 +108,18 @@
       const ref = metric === 'speed' ? refSpeed(s.reference_id) : null;
       const pts: Line['pts'] = [];
       const breaks = new Set<number>();
-      for (const p of data) {
+      // the window is the recent past: walk back from the newest point
+      // until the reference position falls below the window (u grows with
+      // time within a run), so the cost is bounded by the window, not by
+      // the run history
+      let first = data.length;
+      for (let i = data.length - 1; i >= 0; i--) {
+        const u = data[i]!.u;
+        if (Number.isFinite(u) && u < x0 - 50) break;
+        first = i;
+      }
+      for (let i = first; i < data.length; i++) {
+        const p = data[i]!;
         if (!Number.isFinite(p.u) || p.u < x0 || p.u > x1) continue;
         let y = NaN;
         if (metric === 'speed') {
@@ -122,7 +135,14 @@
         if (ref) {
           // reference speed (reference data, may extend into the lookahead)
           const rp: Line['pts'] = [];
-          for (let i = 0; i < ref.d.length; i++) if (ref.d[i]! >= x0 && ref.d[i]! <= x1) rp.push({ x: ref.d[i]!, y: ref.v[i]! * 3.6, faint: false });
+          let lo = 0;
+          let hi = ref.d.length;
+          while (lo < hi) {
+            const m = (lo + hi) >> 1;
+            if (ref.d[m]! < x0) lo = m + 1;
+            else hi = m;
+          }
+          for (let i = lo; i < ref.d.length && ref.d[i]! <= x1; i++) rp.push({ x: ref.d[i]!, y: ref.v[i]! * 3.6, faint: false });
           lines.push({ color, dash: SLOT_DASH[s.slot]!, pts: rp, breaks: new Set() });
         }
         if (s.slot === prim.slot) lines.push({ color: seriesColor('motec.SPEED', 0, app.prefs.safePalette), dash: [], pts, breaks });
@@ -149,6 +169,7 @@
       lo -= pad;
       hi += pad;
     }
+    range = { x0, x1, rx: r.x, rw: r.w };
     const X = (u: number) => r.x + ((u - x0) / Math.max(1, x1 - x0)) * r.w;
     const Y = (v: number) => r.y + r.h - ((v - lo) / (hi - lo)) * r.h;
     ctx.strokeStyle = th.grid;
@@ -181,9 +202,19 @@
     const ps = cmp.slots[prim.slot];
     if (ps) {
       ctx.fillStyle = th.pinned;
+      const at = (t: number): number => {
+        let lo = 0;
+        let hi = ps.points.length;
+        while (lo < hi) {
+          const m = (lo + hi) >> 1;
+          if (ps.points[m]!.t < t) lo = m + 1;
+          else hi = m;
+        }
+        return lo;
+      };
       for (const rv of ps.revised.slice(-8)) {
-        const a = ps.points.find((p) => p.t >= rv.from);
-        const b = [...ps.points].reverse().find((p) => p.t <= rv.to);
+        const a = ps.points[at(rv.from)];
+        const b = ps.points[Math.max(0, at(rv.to + 1) - 1)];
         if (!a || !b || !Number.isFinite(a.u) || !Number.isFinite(b.u)) continue;
         const xa = Math.max(r.x, X(a.u));
         const xb = Math.min(r.x + r.w, X(b.u));
@@ -198,16 +229,35 @@
       ctx.strokeStyle = l.color;
       ctx.setLineDash(l.dash);
       ctx.lineWidth = 1.6;
+      // one path per run of segments with the same style; a break or a
+      // style change ends the path (no line is drawn across a break)
+      let open = false;
+      let faint = false;
+      const flush = () => {
+        if (open) {
+          ctx.globalAlpha = faint ? 0.4 : 1;
+          ctx.stroke();
+          open = false;
+        }
+      };
       for (let i = 1; i < l.pts.length; i++) {
-        if (l.breaks.has(i)) continue;
         const a = l.pts[i - 1]!;
         const b = l.pts[i]!;
-        ctx.globalAlpha = a.faint || b.faint ? 0.4 : 1;
-        ctx.beginPath();
-        ctx.moveTo(X(a.x), Y(a.y));
+        if (l.breaks.has(i)) {
+          flush();
+          continue;
+        }
+        const f = a.faint || b.faint;
+        if (open && f !== faint) flush();
+        if (!open) {
+          ctx.beginPath();
+          ctx.moveTo(X(a.x), Y(a.y));
+          open = true;
+          faint = f;
+        }
         ctx.lineTo(X(b.x), Y(b.y));
-        ctx.stroke();
       }
+      flush();
     }
     ctx.globalAlpha = 1;
     ctx.setLineDash([]);
@@ -217,14 +267,17 @@
     ctx.moveTo(X(uNow), r.y);
     ctx.lineTo(X(uNow), r.y + r.h);
     ctx.stroke();
-    if (hoverX !== null && hoverX >= r.x && hoverX <= r.x + r.w) {
-      const u = x0 + ((hoverX - r.x) / r.w) * (x1 - x0);
+    // shared cursor (set by hovering any reference trace)
+    const cu = app.tel.cmp.cursorU;
+    if (cu !== null && cu >= x0 && cu <= x1) {
+      const u = cu;
+      const hx = X(u);
       ctx.strokeStyle = th.pinned;
       ctx.beginPath();
-      ctx.moveTo(hoverX, r.y);
-      ctx.lineTo(hoverX, r.y + r.h);
+      ctx.moveTo(hx, r.y);
+      ctx.lineTo(hx, r.y + r.h);
       ctx.stroke();
-      const near = (cmp.slots[prim.slot]?.points ?? []).reduce<CmpPoint | null>((best, p) => (Number.isFinite(p.u) && (!best || Math.abs(p.u - u) < Math.abs(best.u - u)) ? p : best), null);
+      const near = (cmp.slots[prim.slot]?.points ?? []).slice(-6000).reduce<CmpPoint | null>((best, p) => (Number.isFinite(p.u) && (!best || Math.abs(p.u - u) < Math.abs(best.u - u)) ? p : best), null);
       readout = near ? `${Math.round(u)} m · Δ ${Number.isFinite(near.delta) ? near.delta.toFixed(2) + ' s' : '—'} (${near.q === Q.anchored ? 'anchored estimate' : near.q === Q.provisional ? 'provisional' : 'unavailable'})` : '';
     } else readout = '';
     ctx.restore();
@@ -240,6 +293,7 @@
     void visible;
     void slots;
     void hoverX;
+    void app.tel.cmp.cursorU;
     void metric;
     draw();
   });
@@ -256,7 +310,20 @@
       {/if}
     </span>
   </div>
-  <div class="plot-body" bind:this={box} role="presentation" onpointermove={(e) => (hoverX = e.offsetX)} onpointerleave={() => (hoverX = null)}>
+  <div
+    class="plot-body"
+    bind:this={box}
+    role="presentation"
+    onpointermove={(e) => {
+      hoverX = e.offsetX;
+      const f = (e.offsetX - range.rx) / range.rw;
+      app.tel.cmp.cursorU = f >= 0 && f <= 1 ? range.x0 + f * (range.x1 - range.x0) : null;
+    }}
+    onpointerleave={() => {
+      hoverX = null;
+      app.tel.cmp.cursorU = null;
+    }}
+  >
     <canvas bind:this={canvas} aria-label="Reference trace{readout ? `: ${readout}` : ''}"></canvas>
     {#if !slots.length}<p class="overlay">{app.tel.cmp.state?.reasons?.[0] ?? 'Select a reference'}</p>{/if}
     {#if readout}<p class="readout tabular">{readout}</p>{/if}

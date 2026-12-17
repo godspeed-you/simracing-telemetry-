@@ -27,7 +27,7 @@ use telemetry_analysis::roles::Role as ChRole;
 use telemetry_reference::compare::{Request as CmpRequest, compare, events_csv, traces_csv};
 use telemetry_reference::index::{families_of, pair};
 use telemetry_reference::intervals::classify_sessions;
-use telemetry_reference::refs::{create_full, create_partial, load, revalidate_all, validate};
+use telemetry_reference::refs::{create_full, create_partial, load, revalidate_all, validate_all};
 use telemetry_reference::{Library, ServiceError};
 use telemetry_storage::{Store, StoreError, StoreOptions};
 
@@ -326,8 +326,8 @@ pub async fn references(State(app): AppState, headers: HeaderMap) -> Response {
         let rows = lib.store.references().map_err(store_err)?;
         let sel = lib.store.selection().map_err(store_err)?;
         let mut out = Vec::new();
-        for row in rows {
-            let why = validate(&mut lib, &row).map_err(service_err)?;
+        let checks = validate_all(&mut lib, &rows).map_err(service_err)?;
+        for (row, why) in rows.into_iter().zip(checks) {
             let slot = sel.iter().find(|s| s.reference_id == row.id).map(|s| s.slot);
             out.push(json!({
                 "id": row.id, "version": row.version, "kind": row.kind, "label": row.label,

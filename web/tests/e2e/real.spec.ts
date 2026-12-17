@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { simtelBin } from './bin';
 import { guard, openControls, pairOperator, startServer, waitLifecycle, waitLive, type Server } from './helpers';
 
@@ -22,6 +22,23 @@ async function privShot(page: Page, name: string): Promise<void> {
   mkdirSync(SHOTS, { recursive: true });
   const vp = page.viewportSize();
   await page.screenshot({ path: join(SHOTS, `${name}_${vp?.width}x${vp?.height}_real.png`) });
+}
+
+/** The catalog item of session `id`, paging forward through the open drawer. */
+async function findSession(page: Page, id: string, total: number): Promise<Locator> {
+  const item = page.locator(`.drawer li[data-session-id="${id}"]`);
+  const pager = page.locator('.drawer .pager');
+  if (total > 50) {
+    // back to the first page
+    while (await pager.getByRole('button', { name: 'Previous' }).isEnabled()) await pager.getByRole('button', { name: 'Previous' }).click();
+    await expect(pager).toContainText('1–');
+  }
+  for (let p = 50; (await item.count()) === 0 && p < total; p += 50) {
+    await pager.getByRole('button', { name: 'Next' }).click();
+    await expect(pager).toContainText(`${p + 1}–`);
+  }
+  await expect(item).toHaveCount(1);
+  return item;
 }
 
 test('real sessions: catalog, authorized controls, independent viewer, source switch', async ({ browser }) => {
@@ -42,10 +59,13 @@ test('real sessions: catalog, authorized controls, independent viewer, source sw
     await pairOperator(op, srv.operatorCode!);
     // Catalog drawer lists the real sessions with uncertain intervals.
     await op.getByRole('button', { name: 'Sessions' }).click();
-    await expect(op.locator('.drawer li')).toHaveCount(items.length);
+    // The catalog pages at 50 sessions (SessionCatalog page_size).
+    const PAGE = 50;
+    await expect(op.locator('.drawer li')).toHaveCount(Math.min(items.length, PAGE));
+    if (items.length > PAGE) await expect(op.locator('.drawer .pager')).toContainText(`1–${PAGE} of ${items.length}`);
     await expect(op.locator('.drawer').getByText(/uncertain/).first()).toBeVisible();
     await privShot(op, 'catalog');
-    const longItem = op.locator('.drawer li').filter({ hasText: new RegExp(`${Math.floor(long.duration_s / 60)}:`) }).first();
+    const longItem = await findSession(op, long.id, items.length);
     await longItem.getByRole('button', { name: /Select session/ }).click();
     await expect.poll(async () => (await st(op)).session_id, { timeout: 30_000 }).toBe(long.id);
     await waitLifecycle(op, /ready/);
@@ -101,7 +121,7 @@ test('real sessions: catalog, authorized controls, independent viewer, source sw
     await waitLifecycle(viewer, /ready/);
     // Source switch to the second real session.
     await op.getByRole('button', { name: 'Sessions' }).click();
-    await op.locator('.drawer li', { hasNotText: 'loaded' }).first().getByRole('button', { name: /Select session/ }).click();
+    await (await findSession(op, other.id, items.length)).getByRole('button', { name: /Select session/ }).click();
     await expect.poll(async () => (await st(viewer)).session_id, { timeout: 30_000 }).toBe(other.id);
     await waitLifecycle(viewer, /ready/);
     check();

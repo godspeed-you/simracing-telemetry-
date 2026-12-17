@@ -269,3 +269,62 @@ fn overlapping_recordings_form_a_family() {
         .remove(0);
     assert_eq!(si.duplicate_of.as_deref(), Some(a.as_str()));
 }
+
+#[test]
+fn compatibility_refuses_layout_car_direction_timing_and_simulator_mismatches() {
+    use telemetry_reference::refs::{Identity, compatibility};
+    let t = TempDir::new("compat");
+    let (store, _) = Store::open(&t.0.join("store"), opts()).unwrap();
+    let mut lib = Library::new(store);
+    let full = generate(&default_laps(), Some(3));
+    let sid = import(&mut lib.store, &full, "laps", Some("Synthetic Circuit"));
+    let si = classify_sessions(&mut lib, &[]).unwrap().remove(0);
+    let iv = si
+        .intervals
+        .iter()
+        .find(|i| i.class == IntervalClass::Consistent)
+        .unwrap()
+        .clone();
+    let r = create_full(&mut lib, &sid, &iv.key, "x", "test").unwrap();
+    let base: Identity = serde_json::from_str(&r.identity_json).unwrap();
+    assert!(compatibility(&base, &si, &iv).compatible);
+    type Mutate = Box<dyn Fn(&mut Identity)>;
+    let cases: [(&str, Mutate); 5] = [
+        ("layout", Box::new(|i| i.layout = "other".into())),
+        ("car", Box::new(|i| i.car = "Other Car".into())),
+        (
+            "direction",
+            Box::new(|i| i.direction = Some("counter-clockwise".into())),
+        ),
+        (
+            "timing domain",
+            Box::new(|i| i.timing_domain = "other-domain".into()),
+        ),
+        (
+            "simulator",
+            Box::new(|i| i.simulator = Some("Other Sim".into())),
+        ),
+    ];
+    let mut si_sim = si.clone();
+    si_sim.simulator = Some("Assetto Corsa EVO".into());
+    for (what, f) in cases {
+        let mut id = base.clone();
+        f(&mut id);
+        let s = if what == "simulator" { &si_sim } else { &si };
+        let c = compatibility(&id, s, &iv);
+        println!("{what}: {:?}", c.refusals);
+        assert!(!c.compatible, "{what} mismatch must refuse");
+        assert!(
+            c.refusals
+                .iter()
+                .any(|x| x.contains(what) || (what == "timing domain" && x.contains("timing"))),
+            "{what}: {:?}",
+            c.refusals
+        );
+    }
+    // a current interval without a comparable start is refused
+    let edge = si.intervals.iter().find(|i| !i.start.source.is_crossing());
+    if let Some(e) = edge {
+        assert!(!compatibility(&base, &si, e).compatible);
+    }
+}

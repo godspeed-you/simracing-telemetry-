@@ -39,7 +39,7 @@
   });
 </script>
 
-<div class="delta refdelta kind-{main.view.kind}" role="group" aria-label="Estimated delta to {main.ref || 'reference'}: {main.view.main}, {main.view.label || main.view.kind}">
+<div class="delta refdelta kind-{main.view.kind}" class:has-overlays={others.length > 0} role="group" aria-label="Estimated delta to {main.ref || 'reference'}: {main.view.main}, {main.view.label || main.view.kind}">
   <div class="head">
     <span class="label">Δ {main.ref ? main.ref : 'reference'}</span>
     <button type="button" class="badge state-{main.view.kind}" aria-expanded={details} onclick={() => (details = !details)} title={main.view.detail}>{main.view.label || 'no reference'}</button>
@@ -73,8 +73,22 @@
   .refdelta .meta { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   .refdelta .detail { font-size: 12px; color: var(--muted); margin: 2px 0; }
   .refdelta .why { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-  .refdelta .overlays { list-style: none; margin: 0; padding: 0; font-size: 12px; overflow: auto; }
+  /* Overlay rows keep their height; the primary value scales down instead
+     of pushing them out of the widget. */
+  .refdelta .overlays { list-style: none; margin: 0; padding: 0; font-size: 12px; overflow: hidden; flex: none; }
+  .refdelta.has-overlays .num { font-size: clamp(18px, min(30cqh, 24cqw), 240px); }
   .refdelta .overlays li { display: flex; gap: 6px; align-items: baseline; white-space: nowrap; }
   .refdelta .oname { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; color: var(--muted); }
-  .kind-provisional .num { font-style: italic; }
+  .kind-provisional .num,
+  .refdelta .overlays li.kind-provisional .tabular { font-style: italic; }
+  /* Short widgets (small tablets, expanded control strip): overlays on one
+     line, without the state labels (provisional values stay italic and
+     unavailable ones show a dash). */
+  @container (max-height: 150px) {
+    .refdelta .overlays { display: flex; flex-wrap: wrap; gap: 0 10px; font-size: 11px; }
+    .refdelta .overlays li { flex: 0 1 auto; min-width: 0; }
+    .refdelta .overlays small { display: none; }
+    .refdelta .oname { max-width: 9em; }
+    .refdelta.has-overlays .num { font-size: clamp(16px, min(34cqh, 24cqw), 240px); }
+  }
 </style>

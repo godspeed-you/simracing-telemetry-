@@ -1406,6 +1406,7 @@ fn cmd_raw_inspect(file: &Path, json_out: bool) -> CliResult<bool> {
 }
 
 fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
+    telemetry_server::memory::tune_process();
     use telemetry_server::{ServeConfig, Server, TlsFiles};
     let store = a.store.store.clone().unwrap_or_else(default_store);
     let mut cfg = ServeConfig::new(store.clone());

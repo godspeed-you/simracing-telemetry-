@@ -31,6 +31,9 @@ export class Comparison {
   /** Last finished run's end message (lap result), kept until the next end. */
   lastEnd = $state<ComparisonRunMsg | null>(null);
   slots: SlotData[] = [emptySlot(), emptySlot(), emptySlot(), emptySlot()];
+  /** Shared (browser-local) cursor on reference distance, linked across
+   *  every reference trace; never sent to the server. */
+  cursorU = $state<number | null>(null);
   stats = { frames: 0, obsolete: 0, staleCorrections: 0, corrections: 0, seqGaps: 0 };
   private lastSeq: bigint | null = null;
 

@@ -4,7 +4,7 @@
   // matched anchors and event differences, with the significance caveat.
   // Read-only for viewers (it never changes the shared comparison). Export
   // downloads the versioned report and CSV files.
-  import { api2, ApiError, type IntervalInfo } from '../api';
+  import { api2, ApiError, type IntervalInfo, type ReferenceInfo } from '../api';
   import { useApp } from '../app.svelte';
   import type { WidgetInstance } from '../layout/schema';
 
@@ -21,6 +21,12 @@
   let error = $state<string | null>(null);
   let result = $state<{ slots: Slot[]; type: string; current: { class: string; reasons: string[] } } | null>(null);
   let tab = $state<'events' | 'segments'>('events');
+  // partial inspection (separate comparison type: a partial-inspection
+  // reference and a user-selected current start; never a lap delta)
+  let mode = $state<'interval' | 'partial'>('interval');
+  let partialRefs = $state<ReferenceInfo[]>([]);
+  let partialRef = $state('');
+  let partialStartS = $state(0);
   const showAll = $derived(inst.config.show_insignificant !== false);
 
   $effect(() => {
@@ -41,17 +47,31 @@
       .catch((e: unknown) => (error = e instanceof ApiError ? e.message : 'analysis unavailable'));
   });
 
+  $effect(() => {
+    if (mode !== 'partial') return;
+    api2
+      .references()
+      .then((r) => {
+        partialRefs = r.references.filter((x) => x.kind === 'partial-inspection' && x.status === 'active');
+        if (!partialRef && partialRefs[0]) partialRef = partialRefs[0].id;
+      })
+      .catch(() => (partialRefs = []));
+  });
   const refs = $derived.by(() => {
     void app.tel.tick;
     return (app.tel.cmp.state?.slots ?? []).map((s) => s.reference_id);
   });
 
   async function run(): Promise<void> {
-    if (!sessionId || !chosen || !refs.length) return;
+    const partial = mode === 'partial';
+    if (!sessionId || !chosen || (partial ? !partialRef : !refs.length)) return;
     busy = true;
     error = null;
     try {
-      const r = (await api2.compare({ session_id: sessionId, interval_key: chosen, references: refs })) as { payload: { slots: Slot[]; comparison_type: string; current: { class: string; reasons: string[] } } };
+      const req = partial
+        ? { session_id: sessionId, interval_key: chosen, references: [partialRef], partial_start_ns: Math.round(partialStartS * 1e9) }
+        : { session_id: sessionId, interval_key: chosen, references: refs };
+      const r = (await api2.compare(req)) as { payload: { slots: Slot[]; comparison_type: string; current: { class: string; reasons: string[] } } };
       result = { slots: r.payload.slots, type: r.payload.comparison_type, current: r.payload.current };
     } catch (e) {
       error = e instanceof ApiError ? `${e.code}: ${e.message}` : 'comparison failed';
@@ -103,11 +123,23 @@
         <option value={i.key}>#{i.index} {i.class} · {(i.duration_ns / 1e9).toFixed(1)} s</option>
       {/each}
     </select>
-    <button class="btn small" onclick={run} disabled={busy || !refs.length || !chosen}>{busy ? 'Working…' : 'Compare'}</button>
+    <select aria-label="Comparison type" bind:value={mode}>
+      <option value="interval">Interval vs shared references</option>
+      <option value="partial">Partial inspection</option>
+    </select>
+    {#if mode === 'partial'}
+      <select aria-label="Partial-inspection reference" bind:value={partialRef}>
+        {#each partialRefs as r (r.id)}<option value={r.id}>{r.label || r.id}</option>{:else}<option value="">no partial-inspection reference</option>{/each}
+      </select>
+      <label class="start">start <input type="number" min="0" step="0.1" aria-label="Current start (s since recording start)" bind:value={partialStartS} /> s</label>
+    {/if}
+    <button class="btn small" onclick={run} disabled={busy || !chosen || (mode === 'partial' ? !partialRef : !refs.length)}>{busy ? 'Working…' : 'Compare'}</button>
     <button class="btn small" onclick={exportReport} disabled={busy || !refs.length || !chosen}>Export</button>
   </div>
-  {#if !refs.length}
+  {#if mode === 'interval' && !refs.length}
     <p class="note">Select a reference to compare.</p>
+  {:else if mode === 'partial' && !result && !error}
+    <p class="note">Partial inspection compares a user-selected span (a partial-inspection reference) from the chosen current start. It is a separate comparison type: no interval delta, no lap claim, no extrapolation.</p>
   {:else if error}
     <p class="note err">{error}</p>
   {:else if !result}
@@ -168,6 +200,7 @@
   .refevents { display: flex; flex-direction: column; min-height: 0; height: 100%; }
   .refevents .head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .refevents select { max-width: 14em; }
+  .refevents .start input { width: 5em; }
   .refevents .scroll { overflow: auto; min-height: 0; flex: 1 1 auto; -webkit-overflow-scrolling: touch; }
   .refevents table { border-collapse: collapse; width: 100%; font-size: 12px; }
   .refevents th, .refevents td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--grid, #1f2733); white-space: nowrap; }

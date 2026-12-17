@@ -31,11 +31,11 @@ const { chromium } = require('playwright');
 
 function args() {
   const a = process.argv.slice(2);
-  const o = { warmup: 5, seconds: 60, rate: 60, width: 1280, height: 800, dpr: 1, profile: 'preset-drive' };
+  const o = { warmup: 5, seconds: 60, rate: 60, width: 1280, height: 800, dpr: 1, profile: 'preset-drive', speed: 1 };
   for (let i = 0; i < a.length; i += 2) {
     const k = a[i].replace(/^--/, '');
     const v = a[i + 1];
-    o[k] = ['warmup', 'seconds', 'rate', 'width', 'height', 'dpr'].includes(k) ? Number(v) : v;
+    o[k] = ['warmup', 'seconds', 'rate', 'width', 'height', 'dpr', 'speed'].includes(k) ? Number(v) : v;
   }
   for (const k of ['bin', 'store', 'session']) if (!o[k]) throw new Error(`--${k} required`);
   return o;
@@ -50,7 +50,7 @@ function pct(xs, p) {
 async function startServer(o) {
   const proc = spawn(
     o.bin,
-    ['serve', '--store', o.store, '--bind', '127.0.0.1:0', '--json', '--session', o.session, '--autoplay'],
+    ['serve', '--store', o.store, '--bind', '127.0.0.1:0', '--json', '--session', o.session, '--autoplay', '--speed', String(o.speed)],
     { stdio: ['ignore', 'pipe', 'inherit'] },
   );
   const rl = createInterface({ input: proc.stdout });

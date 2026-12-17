@@ -107,7 +107,23 @@ fn rules() -> Vec<(String, String)> {
     .collect()
 }
 
-fn mapping(d: &SessionData) -> Vec<(String, String, String)> {
+/// Identity inputs from metadata only (no sample data is loaded).
+#[derive(Clone, Copy, Debug)]
+pub struct IdentityInputs<'a> {
+    pub meta: &'a telemetry_core::session::SessionMeta,
+    pub roles: &'a telemetry_analysis::roles::RoleMap,
+}
+
+impl<'a> From<&'a SessionData> for IdentityInputs<'a> {
+    fn from(d: &'a SessionData) -> Self {
+        IdentityInputs {
+            meta: &d.meta,
+            roles: &d.roles,
+        }
+    }
+}
+
+fn mapping(d: &IdentityInputs) -> Vec<(String, String, String)> {
     let mut m: Vec<(String, String, String)> = REF_ROLES
         .iter()
         .filter_map(|r| {
@@ -120,7 +136,7 @@ fn mapping(d: &SessionData) -> Vec<(String, String, String)> {
     m
 }
 
-fn file_sha(d: &SessionData, role: &str) -> String {
+fn file_sha(d: &IdentityInputs, role: &str) -> String {
     d.meta
         .source
         .files
@@ -130,7 +146,7 @@ fn file_sha(d: &SessionData, role: &str) -> String {
 }
 
 /// Identity of a full reference from a classified interval.
-pub fn identity_for(si: &SessionIntervals, iv: &Interval, d: &SessionData) -> Result<Identity> {
+pub fn identity_for(si: &SessionIntervals, iv: &Interval, d: &IdentityInputs) -> Result<Identity> {
     let layout = si.layout.resolved().ok_or_else(|| {
         ServiceError::Refused(format!(
             "layout {}: {}",
@@ -227,7 +243,7 @@ pub fn create_full(
         )));
     }
     let d = SessionData::load(&lib.store, session, &REF_ROLES, false)?;
-    let ident = identity_for(&si, &iv, &d)?;
+    let ident = identity_for(&si, &iv, &IdentityInputs::from(&d))?;
     let lap =
         build_lap(&d, iv.start.t_ns, iv.end.t_ns, ident.end_is_crossing).map_err(build_error)?;
     insert(lib, &ident, &lap, interval_key, label, actor)
@@ -253,7 +269,7 @@ pub fn create_partial(
         ));
     }
     let d = SessionData::load(&lib.store, session, &REF_ROLES, false)?;
-    let mut ident = identity_for(&si, &iv, &d)?;
+    let mut ident = identity_for(&si, &iv, &IdentityInputs::from(&d))?;
     ident.kind = "partial-inspection".into();
     let user = |t: i64| BoundaryId {
         t_ns: t,
@@ -310,6 +326,42 @@ fn insert(
 
 /// Why a stored reference cannot be used now (`None` = usable).
 pub fn validate(lib: &mut Library, row: &ReferenceRow) -> Result<Option<String>> {
+    Ok(validate_all(lib, std::slice::from_ref(row))?.remove(0))
+}
+
+/// [`validate`] for several references, classifying their sessions once.
+/// Uses metadata only (no sample data is loaded).
+pub fn validate_all(lib: &mut Library, rows: &[ReferenceRow]) -> Result<Vec<Option<String>>> {
+    let mut sessions: Vec<String> = rows
+        .iter()
+        .filter(|r| r.status == "active")
+        .map(|r| r.session_id.clone())
+        .collect();
+    sessions.sort();
+    sessions.dedup();
+    let known: std::collections::BTreeSet<String> =
+        lib.store.list()?.into_iter().map(|s| s.id).collect();
+    sessions.retain(|s| known.contains(s));
+    let classified: std::collections::BTreeMap<String, SessionIntervals> = if sessions.is_empty() {
+        Default::default()
+    } else {
+        classify_sessions(lib, &sessions)?
+            .into_iter()
+            .map(|s| (s.session.clone(), s))
+            .collect()
+    };
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(validate_one(lib, row, &classified)?);
+    }
+    Ok(out)
+}
+
+fn validate_one(
+    lib: &mut Library,
+    row: &ReferenceRow,
+    classified: &std::collections::BTreeMap<String, SessionIntervals>,
+) -> Result<Option<String>> {
     if row.status != "active" {
         return Ok(Some(format!("reference is {}", row.status)));
     }
@@ -320,19 +372,27 @@ pub fn validate(lib: &mut Library, row: &ReferenceRow) -> Result<Option<String>>
     if stored.format != IDENTITY_FORMAT || stored.rules != rules() {
         return Ok(Some("rule versions changed since creation".into()));
     }
-    let si = match classify_sessions(lib, std::slice::from_ref(&row.session_id)) {
-        Ok(mut v) => v.remove(0),
-        Err(ServiceError::NotFound(_)) => return Ok(Some("source session missing".into())),
-        Err(e) => return Err(e),
+    let Some(si) = classified.get(&row.session_id) else {
+        return Ok(Some("source session missing".into()));
     };
-    let Ok(iv) = find_interval(&si, &row.interval_key) else {
+    let Ok(iv) = find_interval(si, &row.interval_key) else {
         return Ok(Some("interval no longer exists".into()));
     };
     if stored.kind == "full" && iv.class != IntervalClass::Consistent {
         return Ok(Some(format!("interval is now {}", iv.class.label())));
     }
-    let d = SessionData::load(&lib.store, &row.session_id, &REF_ROLES, false)?;
-    let mut now = match identity_for(&si, iv, &d) {
+    let meta = lib
+        .store
+        .meta(&telemetry_core::session::SessionId(row.session_id.clone()))?;
+    let roles = telemetry_analysis::roles::resolve(&meta);
+    let mut now = match identity_for(
+        si,
+        iv,
+        &IdentityInputs {
+            meta: &meta,
+            roles: &roles,
+        },
+    ) {
         Ok(i) => i,
         Err(ServiceError::Refused(why)) => return Ok(Some(why)),
         Err(e) => return Err(e),
@@ -379,11 +439,15 @@ pub fn validate(lib: &mut Library, row: &ReferenceRow) -> Result<Option<String>>
 /// `orphaned` (writable handle). Returns `(id, reason)` of changes.
 pub fn revalidate_all(lib: &mut Library, actor: &str) -> Result<Vec<(String, String)>> {
     let mut out = Vec::new();
-    for row in lib.store.references()? {
-        if row.status != "active" {
-            continue;
-        }
-        if let Some(why) = validate(lib, &row)? {
+    let rows: Vec<ReferenceRow> = lib
+        .store
+        .references()?
+        .into_iter()
+        .filter(|r| r.status == "active")
+        .collect();
+    let checks = validate_all(lib, &rows)?;
+    for (row, why) in rows.into_iter().zip(checks) {
+        if let Some(why) = why {
             if lib.writable() {
                 lib.store
                     .set_reference_status(&row.id, "orphaned", Some(&why), actor)?;
