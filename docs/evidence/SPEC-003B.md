@@ -891,4 +891,26 @@ window artifact described above.
 
 ### 12.13 Final candidate and CI
 
-Filled in after the final push.
+**Final candidate:** `fb587ffcb7b46c5af8edc12bd6d1721bf294fdc8` on
+`spec-003/reference-engine` (version 0.0.3); the commit after it only
+records this section. Not merged, not tagged, not released.
+
+**CI run 50022276829** (2026-12-17 09:36-09:46 UTC) on `fb587ff`: all 9
+jobs passed.
+
+| Job | Result |
+|---|---|
+| linux (fmt, clippy, test) | pass; 256 passed, 0 failed, 3 ignored; rustdoc -D warnings; synthetic reference smoke |
+| windows (clippy, test) | pass; 255 passed, 0 failed, 3 ignored (one test is Unix-only) |
+| research | pass |
+| web (check, lint, unit, build, licenses) | pass |
+| e2e (Chromium + WebKit smoke) | pass; 89 passed, 1 skipped (private real-data spec) |
+| cargo-deny | pass |
+| package Linux / Windows | pass; release smoke on both (trace `510476702e36413b…` unchanged since SPEC-001, protocols 1 and 2, embedded dashboard, CSP, Host check); memory stress PASS on both (Windows working set 19.2 → 16.7 MiB, private 10.8 → 9.8 MiB, 137 cancelled rebuilds; Linux RSS 19.0 → 17.3 MiB, 285 cancelled; 0 client errors) |
+
+Earlier runs of this phase that failed (all fixed, §12.11): 50000781950
+(rustdoc link), 50006875588 (CRLF in the position vectors on Windows),
+50009876396 (fmt check; pause race in the Windows track test). Runs
+superseded by a newer push were cancelled by the CI concurrency rule.
+
+**Disposition R10: PASS** on the final candidate.
