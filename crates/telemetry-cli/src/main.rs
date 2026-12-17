@@ -1406,7 +1406,16 @@ fn cmd_raw_inspect(file: &Path, json_out: bool) -> CliResult<bool> {
 }
 
 fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
-    telemetry_server::memory::tune_process();
+    // ADR-0011: first action of `serve`, before the runtime starts threads
+    let alloc = telemetry_server::memory::tune_process();
+    {
+        use telemetry_server::memory::Setting;
+        if alloc.mmap_threshold == Setting::Rejected || alloc.arena_max == Setting::Rejected {
+            eprintln!(
+                "simtel serve: warning: glibc rejected an allocator setting ({alloc:?}); defaults stay in effect"
+            );
+        }
+    }
     use telemetry_server::{ServeConfig, Server, TlsFiles};
     let store = a.store.store.clone().unwrap_or_else(default_store);
     let mut cfg = ServeConfig::new(store.clone());

@@ -124,12 +124,16 @@ Fixed limits:
 
 The memory formula is in `docs/PROTOCOL-002.md` §7.
 
-Allocator (Linux, glibc): `simtel serve` fixes the glibc mmap threshold at
-128 KiB, limits the allocator to two arenas and trims free pages after each
-comparison reload, so memory freed after reference preparation and
-comparison rebuilds goes back to the operating system (evidence: `docs/evidence/SPEC-003B.md` §3.5). Setting
-`MALLOC_MMAP_THRESHOLD_` or `MALLOC_ARENA_MAX` in the environment overrides
-the respective value. Other platforms use their default allocator.
+Allocator (Linux, glibc; ADR-0011): `simtel serve` fixes the glibc mmap
+threshold at 128 KiB, limits the allocator to two arenas and trims free
+pages after comparison work, so memory freed after reference preparation
+and comparison rebuilds goes back to the operating system (evidence:
+`docs/evidence/SPEC-003B.md` §3.5). A parameter set by the operator through
+`MALLOC_MMAP_THRESHOLD_` / `MALLOC_ARENA_MAX` or `GLIBC_TUNABLES`
+(`glibc.malloc.mmap_threshold`, `glibc.malloc.arena_max`) is left alone.
+`/api/v1/diagnostics` reports the outcome under `allocator` (`applied`,
+`operator_override`, `rejected`, `unsupported_target`); a rejection is also
+printed once as a warning. Other platforms use their default allocator.
 
 ## 5. Store use while serving
 

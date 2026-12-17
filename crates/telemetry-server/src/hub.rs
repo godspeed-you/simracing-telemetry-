@@ -1748,6 +1748,7 @@ impl Hub {
                 "stats": i.cmp.stats,
                 "worker": self.cmpw.stats(),
             },
+            "allocator": crate::memory::config(),
             "process": process,
         })
     }
