@@ -1,6 +1,7 @@
 <script lang="ts">
   import { useApp } from '../app.svelte';
   import { api, ApiError } from '../api';
+  import PinPad from './PinPad.svelte';
 
   let { gate = false }: { gate?: boolean } = $props();
   const app = useApp();
@@ -36,6 +37,9 @@
   }
 </script>
 
+ {#if app.auth?.pairing?.mode === 'pin'}
+<PinPad {gate} />
+{:else}
 <div class="pair" class:gate role="dialog" aria-modal={gate ? 'true' : undefined} aria-labelledby="pair-title">
   <h2 id="pair-title">{gate ? 'Pair this screen' : 'Pair as operator'}</h2>
   <p>
@@ -54,3 +58,4 @@
     <p class="warnbox">Plain HTTP: anyone on this network can observe the code and the session. Use a trusted network or TLS.</p>
   {/if}
 </div>
+{/if}

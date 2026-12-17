@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { networkInterfaces } from 'node:os';
 import { createInterface } from 'node:readline';
 import { expect, type Page, type BrowserContext } from '@playwright/test';
 import { simtelBin } from './bin';
@@ -37,6 +38,23 @@ export interface ServerOpts {
   maxClients?: number;
   /** Store directory override (private real-data runs only). */
   store?: string;
+  /** Pairing mode (default `code`: the SPEC-002/003 suites pair several
+   * browsers with one code; PIN mode is tested in pairing.spec.ts). */
+  pairing?: 'pin' | 'code';
+  /** LAN mode on this machine's private IPv4 address (PIN-capable). */
+  lanPrivate?: string;
+}
+
+/** A private IPv4 address of this machine, or null. */
+export function privateIpv4(): string | null {
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      const [x, y] = a.address.split('.').map(Number) as [number, number];
+      if (x === 10 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168)) return a.address;
+    }
+  }
+  return null;
 }
 
 export interface Server {
@@ -44,6 +62,8 @@ export interface Server {
   port: number;
   viewerCode: string | null;
   operatorCode: string | null;
+  pairingMode: 'pin' | 'code';
+  store: string;
   proc: ChildProcess;
   stop(): Promise<void>;
 }
@@ -52,8 +72,10 @@ export async function startServer(o: ServerOpts = {}): Promise<Server> {
   const store = o.store ?? fixture().store;
   const port = o.port ?? 0;
   const args = ['serve', '--store', store, '--json'];
-  if (o.lan) args.push('--lan', '--bind', `0.0.0.0:${port}`, '--allow-wildcard-bind', '--allowed-host', '127.0.0.1');
+  if (o.lanPrivate) args.push('--lan', '--bind', `${o.lanPrivate}:${port}`);
+  else if (o.lan) args.push('--lan', '--bind', `0.0.0.0:${port}`, '--allow-wildcard-bind', '--allowed-host', '127.0.0.1');
   else args.push('--bind', `127.0.0.1:${port}`);
+  args.push('--pairing', o.pairing ?? 'code');
   if (o.control) args.push('--browser-control');
   if (o.session) args.push('--session', o.session);
   if (o.autoplay) args.push('--autoplay');
@@ -69,13 +91,16 @@ export async function startServer(o: ServerOpts = {}): Promise<Server> {
     });
     proc.once('exit', (c) => rej(new Error(`server exited ${c}`)));
   });
-  const j = JSON.parse(line) as { addr: string; viewer_code: string | null; operator_code: string | null };
+  const j = JSON.parse(line) as { addr: string; viewer_code: string | null; operator_code: string | null; pairing: { mode: 'pin' | 'code' } };
   const p = Number(j.addr.split(':').pop());
+  const host = o.lanPrivate ?? '127.0.0.1';
   return {
-    url: `http://127.0.0.1:${p}/`,
+    url: `http://${host}:${p}/`,
     port: p,
     viewerCode: j.viewer_code,
     operatorCode: j.operator_code,
+    pairingMode: j.pairing.mode,
+    store,
     proc,
     async stop() {
       if (proc.exitCode !== null) return;
@@ -161,6 +186,16 @@ export function assertNoOverlap(boxes: Box[]): void {
       const ov = a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
       expect(ov, `${a.id} overlaps ${b.id}`).toBe(false);
     }
+  }
+}
+
+/** Enter a PIN on the PIN screen: by on-screen keypad or physical keys. */
+export async function enterPin(page: Page, pin: string, how: 'keypad' | 'keyboard' = 'keypad'): Promise<void> {
+  const pad = page.getByRole('dialog');
+  await expect(pad.getByTestId('pin-slots')).toBeVisible();
+  for (const d of pin) {
+    if (how === 'keypad') await pad.getByRole('button', { name: d, exact: true }).click();
+    else await page.keyboard.press(d);
   }
 }
 

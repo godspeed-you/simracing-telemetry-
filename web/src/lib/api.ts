@@ -12,6 +12,14 @@ export interface AuthInfo {
   mode: 'local' | 'lan';
   pairing_required: boolean;
   control_enabled: boolean;
+  /** Pairing mode and state (ADR-0009); never contains PINs. */
+  pairing?: PairingStatus;
+}
+
+export interface PairingStatus {
+  mode: 'pin' | 'code';
+  state: 'open' | 'expired' | 'locked' | 'closed' | 'not_required';
+  expires_in_s: number | null;
 }
 
 export interface Capabilities {
