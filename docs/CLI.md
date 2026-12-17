@@ -126,8 +126,10 @@ Commands:
   export       Export a stored session (manifest.json + data.stdata)
   replay       Replay a stored session through the deterministic replay engine
   serve        Serve the dashboard and replay stream over HTTP/WebSocket (SPEC-002, replay only)
+  pairing      Pairing of a running server (four-digit PIN mode; local only)
   doctor       Check environment and store health
   synth-ld     Write a deterministic SYNTHETIC LD/LDX fixture (test data, not a recording)
+  track        Track geometry for the map (local files only; ADR-0010)
   migrate      Migrate a v0.0.2 store (catalog 1) to catalog 2 (explicit, transactional)
   analyze      Index relations and interval facts of sessions (default: all)
   intervals    Show classified intervals (laps-1) with their reasons
@@ -356,8 +358,56 @@ Options:
           Async worker threads (1..=4) [default: 2]
       --json
           Print the startup information as one JSON line
+      --pairing <PAIRING>
+          Pairing: four-digit single-use PINs (default for loopback and private LAN binds) or high-entropy codes (required for wildcard/non-private) [possible values: pin, code]
+      --pairing-window <PAIRING_WINDOW>
+          How long a set of PINs is valid, in minutes (1..=30) [default: 5]
+      --synthetic-field <SYNTHETIC_FIELD>
+          Development/benchmark: total vehicles of a SYNTHETIC field on synthetic sessions with synthetic geometry (0 = off, max 60) [default: 0]
   -h, --help
           Print help
+```
+
+### `simtel pairing`
+
+```text
+Pairing of a running server (four-digit PIN mode; local only)
+
+Usage: simtel pairing <COMMAND>
+
+Commands:
+  rearm   Start pairing again on the running `simtel serve` of this store: new PINs, new window, failure counters and lockout cleared (local only)
+  status  Show the pairing state of the running server (no PINs)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `simtel pairing rearm`
+
+```text
+Start pairing again on the running `simtel serve` of this store: new PINs, new window, failure counters and lockout cleared (local only)
+
+Usage: simtel pairing rearm [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
+```
+
+#### `simtel pairing status`
+
+```text
+Show the pairing state of the running server (no PINs)
+
+Usage: simtel pairing status [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
 ```
 
 ### `simtel doctor`
@@ -396,8 +446,56 @@ Options:
           
           [default: small]
 
+      --geometry-out <GEOMETRY_OUT>
+          laps/laps-alt: also write the SYNTHETIC track geometry (import it with `simtel track import`)
+
   -h, --help
           Print help (see a summary with '-h')
+```
+
+### `simtel track`
+
+```text
+Track geometry for the map (local files only; ADR-0010)
+
+Usage: simtel track <COMMAND>
+
+Commands:
+  import  Validate and store a geometry file (simtel-geometry-1) in the store
+  list    List stored geometries
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `simtel track import`
+
+```text
+Validate and store a geometry file (simtel-geometry-1) in the store
+
+Usage: simtel track import [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
+```
+
+#### `simtel track list`
+
+```text
+List stored geometries
+
+Usage: simtel track list [OPTIONS]
+
+Options:
+      --store <STORE>  Store directory [env: SIMTEL_STORE; default: platform data dir]
+      --json           
+  -h, --help           Print help
 ```
 
 ### `simtel migrate`
