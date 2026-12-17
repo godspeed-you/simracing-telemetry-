@@ -114,5 +114,9 @@ fn position_vectors_roundtrip_and_match_committed_file() {
     let committed = std::fs::read_to_string(&path)
         .expect("committed vectors (SIMTEL_UPDATE_VECTORS=1 to create)");
     // a Windows checkout may convert line endings
-    assert_eq!(committed.replace("\r\n", "\n"), text, "vectors changed: regenerate and review");
+    assert_eq!(
+        committed.replace("\r\n", "\n"),
+        text,
+        "vectors changed: regenerate and review"
+    );
 }

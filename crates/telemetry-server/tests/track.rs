@@ -209,7 +209,10 @@ async fn positions_stream_with_state_before_frames_and_epoch_resets() {
         // pause: frames keep the same position (no movement invented)
         let pr = cmd(&r, &oc, serde_json::json!({"id":"pa","op":"pause","session_id":fx.laps,"epoch":r.hub.epoch()})).await;
         assert_eq!(pr.status, 200, "{}", pr.body);
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // drain frames sent before the pause took effect (they may still be
+        // in the socket buffer), then compare the frames that follow
+        let mut drained = PSeen::default();
+        read_pos(&mut ws, Duration::from_millis(500), &mut drained).await;
         let mut p = PSeen::default();
         read_pos(&mut ws, Duration::from_millis(800), &mut p).await;
         let xs: Vec<_> = p.frames.iter().map(|f| f.vehicles[0].xy).collect();
