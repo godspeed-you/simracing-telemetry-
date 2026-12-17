@@ -152,6 +152,12 @@ fn build(segs: &[Seg]) -> (Vec<f64>, Vec<(f64, i32)>) {
     (ks, apex)
 }
 
+/// Centreline of `track` on its `DS` grid: `(x, y, heading)` in metres and
+/// radians (counter-clockwise from +x), starting at the origin heading +x.
+pub fn centreline(track: &Track) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    integrate(&track.kappa)
+}
+
 fn integrate(kappa: &[f64]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     let n = kappa.len();
     let mut psi = vec![0.0; n];

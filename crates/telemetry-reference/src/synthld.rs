@@ -11,7 +11,7 @@
 //! `LAP_BEACON` is all zero, like the real exports.
 
 use telemetry_analysis::synth::{
-    Lap, Line, Perturbation, Sensor, Sim, Track, make_track, simulate,
+    DS, Lap, Line, Perturbation, Sensor, Sim, Track, centreline, make_track, simulate,
 };
 use telemetry_core::sample::RawValues;
 use telemetry_motec::writer::{WriterChannel, WriterHeader, write_ld, write_ldx};
@@ -28,6 +28,9 @@ pub struct SynthSession {
     /// Index of the lap that contains a respawn (fuel jump), if any.
     pub reset_lap: Option<usize>,
     pub track_length_m: f64,
+    /// Synthetic geometry of the circuit in `simtel-synthetic-xy-1`
+    /// (matches the `SIM_POS_*` channels; ADR-0010).
+    pub geometry: telemetry_track::Geometry,
 }
 
 /// Lap settings of the default `laps` profile: a clean lap, a lap with the
@@ -150,6 +153,49 @@ pub fn generate(sims: &[Sim], reset_lap: Option<usize>) -> SynthSession {
         }
     });
     ch.push(WriterChannel::from_raw("FUEL", "L", 20, &f32s(fuel)));
+    // synthetic world coordinates (ADR-0010): the true arc length of each
+    // lap on the centreline; the respawn teleports 400 m back along the
+    // track (a discontinuity the map must not bridge)
+    let (cx, cy, cpsi) = centreline(&tr);
+    let len = tr.length();
+    let s_at = |t: f64| -> f64 {
+        let k = offs.iter().rposition(|&o| o <= t).unwrap_or(0);
+        let l = &laps[k];
+        let local = t - offs[k] + l.t_line0_ns as f64 * 1e-9;
+        let s = telemetry_analysis::synth::interp(&l.truth_t, &l.truth_s, local).unwrap_or(0.0);
+        let back = if reset_t.is_some_and(|r| t >= r) && reset_lap == Some(k) {
+            400.0
+        } else {
+            0.0
+        };
+        (s - back).rem_euclid(len)
+    };
+    let pose = |t: f64| -> (f64, f64, f64) {
+        let s = s_at(t);
+        let i = ((s / DS) as usize).min(cx.len() - 1);
+        (cx[i], cy[i], cpsi[i])
+    };
+    ch.push(WriterChannel::from_raw(
+        "SIM_POS_X",
+        "m",
+        20,
+        &f32s(grid(20.0, &|t| pose(t).0)),
+    ));
+    ch.push(WriterChannel::from_raw(
+        "SIM_POS_Y",
+        "m",
+        20,
+        &f32s(grid(20.0, &|t| pose(t).1)),
+    ));
+    ch.push(WriterChannel::from_raw(
+        "SIM_HEADING",
+        "rad",
+        20,
+        &f32s(grid(20.0, &|t| {
+            let h = pose(t).2;
+            (h + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI) - std::f64::consts::PI
+        })),
+    ));
     ch.push(WriterChannel::from_raw(
         "LAP_BEACON",
         "",
@@ -172,6 +218,78 @@ pub fn generate(sims: &[Sim], reset_lap: Option<usize>) -> SynthSession {
         lap_times: laps.iter().map(|l| l.lap_time).collect(),
         reset_lap,
         track_length_m: tr.length(),
+        geometry: synthetic_geometry(&tr),
+    }
+}
+
+/// Synthetic geometry of `tr`: the closed racing centreline every 5 m, an
+/// open pit section parallel to the start/finish straight, and the
+/// start/finish line. Provenance `synthetic` (ADR-0010).
+pub fn synthetic_geometry(tr: &Track) -> telemetry_track::Geometry {
+    use telemetry_track::geometry::*;
+    let (x, y, psi) = centreline(tr);
+    let step = (5.0 / DS) as usize;
+    let n = x.len();
+    let racing: Vec<[f32; 2]> = (0..n.saturating_sub(step / 2))
+        .step_by(step)
+        .map(|i| [x[i] as f32, y[i] as f32])
+        .collect();
+    // pit lane: 15 m to the right of the last 250 m and first 200 m
+    let len = tr.length();
+    let mut pit = Vec::new();
+    let mut s = len - 250.0;
+    while s <= len + 200.0 {
+        let i = (((s.rem_euclid(len)) / DS) as usize).min(n - 1);
+        let (nx, ny) = (psi[i].sin(), -psi[i].cos());
+        pit.push([(x[i] + 15.0 * nx) as f32, (y[i] + 15.0 * ny) as f32]);
+        s += 10.0;
+    }
+    let (nx, ny) = (psi[0].sin() as f32, -psi[0].cos() as f32);
+    let (x0, y0) = (x[0] as f32, y[0] as f32);
+    Geometry {
+        format: GEOMETRY_FORMAT.into(),
+        version: 1,
+        identity: TrackIdentity {
+            simulator: Some("synthetic".into()),
+            track: "synthetic-circuit".into(),
+            layout: "synthetic-circuit".into(),
+            display_name: "Synthetic Circuit (synthetic test data)".into(),
+            aliases: vec!["Synthetic Circuit".into()],
+        },
+        coordinate_system: CoordinateSystem {
+            id: telemetry_track::source::SYNTHETIC_CS.into(),
+            unit: "m".into(),
+            axes: "x east, y north (synthetic plane), right-handed".into(),
+            heading: "rad, counter-clockwise from +x".into(),
+        },
+        sections: vec![
+            Section {
+                id: "racing".into(),
+                kind: SectionKind::Racing,
+                closed: true,
+                points: racing,
+                points3d: None,
+            },
+            Section {
+                id: "pit".into(),
+                kind: SectionKind::Pit,
+                closed: false,
+                points: pit,
+                points3d: None,
+            },
+        ],
+        markers: vec![Marker {
+            kind: MarkerKind::StartFinish,
+            label: "start/finish".into(),
+            a: [x0 - 10.0 * nx, y0 - 10.0 * ny],
+            b: [x0 + 20.0 * nx, y0 + 20.0 * ny],
+        }],
+        completeness: Completeness::Complete,
+        provenance: Provenance {
+            kind: ProvenanceKind::Synthetic,
+            source: "simtel synth-ld (deterministic synthetic model)".into(),
+            notes: "Generated test geometry; not a real circuit.".into(),
+        },
     }
 }
 

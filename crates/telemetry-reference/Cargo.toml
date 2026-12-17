@@ -13,6 +13,7 @@ telemetry-core.workspace = true
 telemetry-analysis.workspace = true
 telemetry-storage.workspace = true
 telemetry-motec.workspace = true
+telemetry-track.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

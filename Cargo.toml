@@ -7,6 +7,7 @@ members = [
     "crates/telemetry-storage",
     "crates/telemetry-analysis",
     "crates/telemetry-reference",
+    "crates/telemetry-track",
     "crates/telemetry-replay",
     "crates/telemetry-acevo",
     "crates/telemetry-server",
@@ -29,6 +30,7 @@ telemetry-inventory = { path = "crates/telemetry-inventory" }
 telemetry-storage = { path = "crates/telemetry-storage" }
 telemetry-analysis = { path = "crates/telemetry-analysis" }
 telemetry-reference = { path = "crates/telemetry-reference" }
+telemetry-track = { path = "crates/telemetry-track" }
 telemetry-replay = { path = "crates/telemetry-replay" }
 telemetry-acevo = { path = "crates/telemetry-acevo" }
 telemetry-server = { path = "crates/telemetry-server" }
