@@ -5,7 +5,7 @@
 //!   (latest wins), so queued work is bounded to one job.
 //! * A running job is cancelled between 2 s prefix chunks as soon as the
 //!   hub's comparison ticket (generation, epoch) moves on, or at shutdown.
-//! * Publication happens through [`crate::hub::Hub::publish_rebuild`],
+//! * Publication happens through [`Publisher::publish`] (the hub),
 //!   which accepts only a result for the current ticket; allocator
 //!   trimming follows outside the hub lock.
 
