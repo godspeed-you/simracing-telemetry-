@@ -233,6 +233,17 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
           echo "VERSION=$version" >> "$GITHUB_ENV"
           scripts/smoke-release.sh "target/release/${{ matrix.exe }}" "$version"
+      - name: memory and reload stress (synthetic data, CR-015)
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then py=python; else py=python3; fi
+          "$py" scripts/stress-memory.py --bin "target/release/${{ matrix.exe }}" --cycles 120 --json "stress-${{ matrix.target }}.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: stress-${{ matrix.target }}
+          path: stress-*.json
+          if-no-files-found: warn
+          retention-days: 30
       - name: glibc requirement
         if: runner.os == 'Linux'
         run: objdump -T target/release/simtel | grep -oE 'GLIBC_[0-9.]+' | sort -t. -k2,2n -k3,3n -u | tail -n1
