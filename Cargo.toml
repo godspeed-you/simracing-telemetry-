@@ -16,7 +16,7 @@ members = [
 exclude = ["tools/ld-crosscheck", "research/ld-dump"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 rust-version = "1.94"
 license = "Apache-2.0"

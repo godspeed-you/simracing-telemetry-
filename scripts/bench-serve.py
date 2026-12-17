@@ -35,7 +35,7 @@ import time
 DRIVE = ['motec.SPEED', 'motec.GEAR', 'motec.RPMS', 'motec.THROTTLE', 'motec.BRAKE']
 ENGINEER = DRIVE + ['motec.STEERANGLE', 'motec.G_LON', 'motec.G_LAT'] + [f'motec.TYRE_PRESS_{w}' for w in ('LF', 'RF', 'LR', 'RR')] + [
     f'motec.{z}_SURF_TEMP_{w}' for w in ('LF', 'RF', 'LR', 'RR') for z in 'LCR'] + [f'motec.SUS_TRAVEL_{w}' for w in ('LF', 'RF', 'LR', 'RR')]
-TICK = os.sysconf('SC_CLK_TCK')
+TICK = os.sysconf('SC_CLK_TCK') if hasattr(os, 'sysconf') else 100
 
 
 def ws_connect(addr, rcvbuf=None):
@@ -99,22 +99,36 @@ def pct(xs, p):
 
 
 class Client(threading.Thread):
-    def __init__(self, addr, channels, rate, stop, comparison=False):
+    def __init__(self, addr, channels, rate, stop, comparison=False, positions=None):
         super().__init__(daemon=True)
         self.addr, self.channels, self.rate, self.stop = addr, channels, rate, stop
         self.comparison = comparison
+        # track-1 positions: requested rate (10/20) or None
+        self.positions = positions
+        self.pos_arrivals, self.pos_bytes, self.pos_sizes, self.pos_vehicles = [], 0, [], 0
         self.cmp_frames, self.cmp_bytes, self.cmp_texts, self.cmp_corrections, self.cmp_state = 0, 0, 0, 0, None
         self.arrivals, self.gaps, self.bytes, self.lat_flush, self.lat_ingest = [], 0, 0, [], []
         self.offsets, self.pings, self.close_code, self.error = [], {}, None, None
         self.last_seq = None
         self.decimated = 0
+        # CR-014: bytes per wall-clock second (total and comparison), each
+        # correction (bytes, points, slot, revision) and ordering checks
+        self.sec_bytes, self.sec_cmp = {}, {}
+        self.corr = []
+        self.rev = {}
+        self.order_errors = 0
+        self.t_base = None
 
     def run(self):
         try:
             s = ws_connect(self.addr)
-            hello = {'type': 'hello', 'protocols': [2, 1] if self.comparison else [1], 'rate_hz': self.rate, 'channels': self.channels}
+            v2 = self.comparison or self.positions
+            hello = {'type': 'hello', 'protocols': [2, 1] if v2 else [1], 'rate_hz': self.rate, 'channels': self.channels}
             if self.comparison:
                 hello['comparison'] = True
+            if self.positions:
+                hello['positions'] = True
+                hello['positions_hz'] = self.positions
             send_text(s, hello)
             s.settimeout(1)
             next_ping = 0.0
@@ -131,7 +145,17 @@ class Client(threading.Thread):
                     continue
                 t = time.monotonic()
                 self.bytes += n
-                if op == 2 and len(p) >= 2 and p[1] == 2:
+                k = int(t - self.t_base) if self.t_base is not None else None
+                if k is not None:
+                    self.sec_bytes[k] = self.sec_bytes.get(k, 0) + n
+                    if op == 2 and len(p) >= 2 and p[1] == 2:
+                        self.sec_cmp[k] = self.sec_cmp.get(k, 0) + n
+                if op == 2 and len(p) >= 2 and p[1] == 3:
+                    self.pos_arrivals.append(t)
+                    self.pos_bytes += n
+                    self.pos_sizes.append(len(p))
+                    self.pos_vehicles = p[32] if len(p) > 32 else 0
+                elif op == 2 and len(p) >= 2 and p[1] == 2:
                     self.cmp_frames += 1
                     self.cmp_bytes += n
                 elif op == 2:
@@ -154,8 +178,20 @@ class Client(threading.Thread):
                     if str(m.get('type', '')).startswith('comparison'):
                         self.cmp_texts += 1
                         self.cmp_bytes += n
+                        # JSON keys are sorted by the server: classify by the
+                        # parsed type, not by the leading bytes
+                        if k is not None:
+                            self.sec_cmp[k] = self.sec_cmp.get(k, 0) + n
                         if m['type'] == 'comparison_correction':
                             self.cmp_corrections += 1
+                            if self.t_base is not None:
+                                key = (m.get('epoch'), m.get('generation'), m.get('slot'))
+                                prev = self.rev.get(key)
+                                if prev is not None and m.get('revision', 0) <= prev:
+                                    self.order_errors += 1
+                                self.rev[key] = m.get('revision', 0)
+                                self.corr.append({'t': round(t - self.t_base, 2), 'bytes': n, 'points': len(m.get('points', [])), 'slot': m.get('slot'),
+                                                  'revision': m.get('revision'), 'span_ns': (m.get('t_to_ns') or 0) - (m.get('t_from_ns') or 0)})
                         if m['type'] == 'comparison_state':
                             self.cmp_state = m.get('status')
                     if m.get('type') == 'pong' and m['nonce'] in self.pings:
@@ -213,6 +249,56 @@ def sample_for(pid, seconds, out):
     return 100 * (c1 - c0) / (time.monotonic() - t0)
 
 
+def rolling(sec, n):
+    """Mean, 1 s peak, 5 s peak and seconds above 1 Mbit/s of per-second bytes."""
+    xs = [sec.get(k, 0) for k in range(max(1, n))]
+    w5 = [sum(xs[i:i + 5]) / 5 for i in range(max(1, len(xs) - 4))]
+    mb = lambda b: round(8 * b / 1e6, 3)  # noqa: E731
+    return {'mean': mb(sum(xs) / len(xs)), 'peak_1s': mb(max(xs)), 'peak_5s': mb(max(w5)), 'p95_1s': mb(pct(xs, .95)),
+            'seconds_above_1mbit': sum(1 for x in xs if 8 * x / 1e6 > 1.0), 'seconds': len(xs)}
+
+
+def corr_summary(corr, dur):
+    if not corr:
+        return {'count': 0}
+    b = [c['bytes'] for c in corr]
+    pts = [c['points'] for c in corr]
+    return {'count': len(corr), 'per_min': round(60 * len(corr) / dur, 2), 'bytes_p50': pct(b, .5), 'bytes_p95': pct(b, .95), 'bytes_max': max(b),
+            'points_p50': pct(pts, .5), 'points_max': max(pts), 'bytes_total': sum(b)}
+
+
+def seek_to(addr, code, session, start_s):
+    """Pair as operator and seek (with the current epoch) before measuring."""
+    import urllib.request
+    def req(method, path, body=None, cookie=None, csrf=None):
+        h = {'Host': addr, 'Accept': 'application/json'}
+        data = None
+        if method == 'POST':
+            h['Origin'] = f'http://{addr}'
+            h['Content-Type'] = 'application/json'
+            data = json.dumps(body).encode()
+        if cookie:
+            h['Cookie'] = cookie
+        if csrf:
+            h['X-Simtel-CSRF'] = csrf
+        r = urllib.request.Request(f'http://{addr}{path}', data=data, headers=h, method=method)
+        with urllib.request.urlopen(r, timeout=10) as resp:
+            return resp.headers.get('Set-Cookie'), json.loads(resp.read() or b'null')
+    sc, j = req('POST', '/api/v1/auth/pair', {'code': code})
+    cookie, csrf = sc.split(';', 1)[0], j['csrf']
+    for k in range(10):
+        _, st = req('GET', '/api/v1/replay/state', cookie=cookie)
+        try:
+            _, j = req('POST', '/api/v1/replay/commands', {'id': f'start{k}', 'op': 'seek', 'session_id': session, 'epoch': st['epoch'],
+                                                          'position_ns': start_s * 1e9}, cookie=cookie, csrf=csrf)
+            if j.get('result') != 'rejected':
+                return
+        except Exception:  # noqa: BLE001 - stale epoch (409): retry
+            pass
+        time.sleep(0.1)
+    raise RuntimeError('seek not accepted')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--bin', required=True)
@@ -228,6 +314,9 @@ def main():
     ap.add_argument('--warmup', type=float, default=3)
     ap.add_argument('--json')
     ap.add_argument('--comparison', action='store_true')
+    ap.add_argument('--start-s', type=float, default=None, help='seek to this replay time first (operator API)')
+    ap.add_argument('--positions', type=int, default=None, help='clients opt in to track-1 positions at this rate (10/20)')
+    ap.add_argument('--serve-arg', action='append', default=[], help='extra simtel serve argument (repeatable)')
     a = ap.parse_args()
     chans = {'drive': DRIVE, 'engineer': ENGINEER, 'all': None}[a.channels]
 
@@ -242,18 +331,25 @@ def main():
         p.terminate()
         p.wait(10)
 
-    p = subprocess.Popen([a.bin, 'serve', '--store', a.store, '--bind', '127.0.0.1:0', '--session', a.session, '--autoplay', '--speed', str(a.speed), '--json'],
+    extra = (['--browser-control', '--pairing', 'code'] if a.start_s is not None else []) + a.serve_arg
+    p = subprocess.Popen([a.bin, 'serve', '--store', a.store, '--bind', '127.0.0.1:0', '--session', a.session, '--autoplay', '--speed', str(a.speed), '--json'] + extra,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    addr = json.loads(p.stdout.readline())['addr']
+    hello = json.loads(p.stdout.readline())
+    addr = hello['addr']
+    if a.start_s is not None:
+        seek_to(addr, hello['operator_code'], a.session, a.start_s)
     stop = threading.Event()
-    clients = [Client(addr, chans, a.rate, stop, a.comparison) for _ in range(a.clients)]
+    clients = [Client(addr, chans, a.rate, stop, a.comparison, a.positions) for _ in range(a.clients)]
     slows = [Slow(addr, stop) for _ in range(a.slow)]
     for c in clients + slows:
         c.start()
     time.sleep(a.warmup)
+    t_meas = time.monotonic()
     for c in clients:  # measure only after warm-up
         c.arrivals.clear(); c.lat_flush.clear(); c.lat_ingest.clear(); c.gaps = 0; c.bytes = 0; c.decimated = 0
         c.cmp_frames = 0; c.cmp_bytes = 0; c.cmp_texts = 0; c.cmp_corrections = 0
+        c.pos_arrivals.clear(); c.pos_bytes = 0; c.pos_sizes.clear()
+        c.t_base = t_meas
     samples = []
     t0 = time.monotonic()
     cpu = sample_for(p.pid, a.seconds, samples)
@@ -288,6 +384,13 @@ def main():
             'clock_uncertainty_ms': rtt and round(rtt / 2, 3), 'close_code': c.close_code, 'error': c.error,
             'comparison': {'state': c.cmp_state, 'frames_per_s': round(c.cmp_frames / dur, 2), 'messages': c.cmp_texts, 'corrections': c.cmp_corrections,
                            'mbit_per_s': round(8 * c.cmp_bytes / dur / 1e6, 3)} if a.comparison else None,
+            'rolling_mbit_per_s': rolling(c.sec_bytes, int(dur)),
+            'rolling_comparison_mbit_per_s': rolling(c.sec_cmp, int(dur)),
+            'corrections': corr_summary(c.corr, dur),
+            'correction_order_errors': c.order_errors,
+            'positions': {'frames_per_s': round(len(c.pos_arrivals) / dur, 2), 'mbit_per_s': round(8 * c.pos_bytes / dur / 1e6, 4),
+                          'frame_bytes': c.pos_sizes[-1] if c.pos_sizes else None, 'vehicles': c.pos_vehicles,
+                          'interval_ms_p95': pct([1000 * (b - a_) for a_, b in zip(c.pos_arrivals, c.pos_arrivals[1:])], .95)} if a.positions else None,
         })
     report['clients'] = out
     report['slow_clients'] = [{'error': s.error} for s in slows]

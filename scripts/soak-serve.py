@@ -127,11 +127,15 @@ def main():
     ap.add_argument('--url-file')
     ap.add_argument('--comparison', action='store_true')
     ap.add_argument('--refs', nargs='*', default=[])
+    ap.add_argument('--switch-session', help='switch to this existing session (e.g. a SYNTHETIC map session) instead of the imported one')
+    ap.add_argument('--positions', action='store_true', help='healthy clients opt in to track-1 positions (20 Hz)')
+    ap.add_argument('--serve-arg', action='append', default=[], help='extra simtel serve argument (repeatable)')
+    ap.add_argument('--pairing-cycle-min', type=float, default=0, help='PIN lifecycle every N minutes: local rearm, wrong PIN, new operator, old session still valid')
     a = ap.parse_args()
     rnd = random.Random(2002)
 
     p = subprocess.Popen([a.bin, 'serve', '--store', a.store, '--bind', '127.0.0.1:0', '--browser-control', '--session', a.session,
-                          '--autoplay', '--json'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                          '--autoplay', '--json'] + a.serve_arg, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     hello = json.loads(p.stdout.readline())
     addr = hello['addr']
     if a.url_file:
@@ -141,7 +145,8 @@ def main():
     api.pair(hello['operator_code'])
 
     stop = threading.Event()
-    healthy = [bs.Client(addr, bs.DRIVE, 60, stop, a.comparison), bs.Client(addr, bs.ENGINEER, 60, stop, a.comparison)]
+    pos = 20 if a.positions else None
+    healthy = [bs.Client(addr, bs.DRIVE, 60, stop, a.comparison, pos), bs.Client(addr, bs.ENGINEER, 60, stop, a.comparison, pos)]
     slow = bs.Slow(addr, stop)
     for c in healthy + [slow]:
         c.start()
@@ -153,6 +158,8 @@ def main():
     end = t0 + a.minutes * 60
     next_churn, next_seek, next_switch = t0 + 60, t0 + 120, t0 + 300
     next_sel, sel_round = t0 + 180, 0
+    next_pair = t0 + a.pairing_cycle_min * 60 if a.pairing_cycle_min else None
+    pairings = []
     import_at = t0 + 150 if a.import_ld else None
     other = None
     total_cpu0 = c_prev
@@ -214,7 +221,25 @@ def main():
                 other = next((x for x in ids if x != a.session), None)
             ev('cli_import_while_serving', exit_code=res.returncode, seconds=round(time.monotonic() - ti, 1), catalog_total=j.get('total') if st == 200 else None,
                second_session_found=other is not None)
-        if other and now >= next_switch:
+        if next_pair and now >= next_pair:
+            next_pair += a.pairing_cycle_min * 60
+            res = subprocess.run([a.bin, 'pairing', 'rearm', '--store', a.store, '--json'], capture_output=True, text=True, timeout=30)
+            rec = {'rearm_exit': res.returncode}
+            if res.returncode == 0:
+                pin = json.loads(res.stdout)['operator_pin']
+                wrong = next(f'{n:04d}' for n in range(10000) if f'{n:04d}' != pin)
+                w = Api(addr)
+                rec['wrong_pin'] = w.req('POST', '/api/v1/auth/pair', {'code': wrong})[0]
+                n2 = Api(addr)
+                st2, j2 = n2.req('POST', '/api/v1/auth/pair', {'code': pin})
+                rec['new_operator'] = st2
+                rec['pin_reuse'] = Api(addr).req('POST', '/api/v1/auth/pair', {'code': pin})[0]
+                rec['old_session'] = api.req('GET', '/api/v1/capabilities')[0]
+                rec['status'] = api.req('GET', '/api/v1/auth/session')[1].get('pairing', {}).get('state')
+            pairings.append(rec)
+            ev('pairing_cycle', **rec)
+        if (a.switch_session or other) and now >= next_switch:
+            other = a.switch_session or other
             st, j = api.req('GET', '/api/v1/replay/state')
             back_pos = j.get('position_ns', 0)
             s1, _ = api.cmd('select', session_id=other)
@@ -254,8 +279,10 @@ def main():
                     'limit': round(limit, 1), 'within_limit': final_rss <= limit},
         'cpu_pct_mean': round(100 * (c_end - total_cpu0) / elapsed, 2),
         'healthy_clients': [{'frames': len(c.arrivals), 'fps': round(len(c.arrivals) / elapsed, 2), 'error': c.error, 'close_code': c.close_code,
-                             'comparison': {'frames': c.cmp_frames, 'messages': c.cmp_texts, 'corrections': c.cmp_corrections, 'state': c.cmp_state} if a.comparison else None}
+                             'comparison': {'frames': c.cmp_frames, 'messages': c.cmp_texts, 'corrections': c.cmp_corrections, 'state': c.cmp_state} if a.comparison else None,
+                             'positions': {'frames': len(c.pos_arrivals), 'bytes': c.pos_bytes, 'max_vehicles_last': c.pos_vehicles} if a.positions else None}
                             for c in healthy],
+        'pairing_cycles': pairings,
         'slow_client_error': slow.error,
         'churn_clients': {'count': len(churns), 'errors': sum(1 for c in churns if c.error), 'error_list': [c.error for c in churns if c.error], 'min_frames': min((c.frames for c in churns), default=None)},
         'events': events,
