@@ -127,3 +127,38 @@ publishing.
 The embedded dashboard negotiates v2. Third-party v1 clients are
 unaffected. A v2 client that does not opt in to comparison receives only
 telemetry. The comparison costs are measured separately (R05).
+
+## Amendment 1 (2026-12-17): comparison lifecycle (CR-013, CR-012)
+
+Review finding: prefix rebuilds ran under the hub lock (up to 153 ms on
+the longest prefixes), two overlapping preparations for the same session
+could complete in reverse order and install the older selection, and a
+preparation for an earlier load of the same session id could be installed
+after switching away and back.
+
+* **Preparation requests are numbered.** Every reload (selection change,
+  reference create/retire/relabel, session load) takes the next request
+  number. Preparations run one at a time on a blocking worker; a request
+  superseded before it starts is skipped, and a result is installed only
+  if its request number is still the newest and the session load
+  generation it was prepared for is still current.
+* **Rebuilds run on one comparison worker thread**, never under the hub
+  lock and never on an async worker. A job carries the prepared inputs,
+  the comparison generation, the epoch and the position. A newer job
+  replaces a queued one; a running job is cancelled between 2 s prefix
+  chunks when it becomes obsolete or at shutdown. At most one rebuild runs
+  at any time.
+* While a rebuild is pending the comparison state is `preparing` (new
+  `status` value): `comparison_state` with the new epoch is sent at once,
+  no comparison frame of that epoch is sent, and live samples received
+  meanwhile are only recorded. The result is published under the lock only
+  if generation and epoch still match; the samples between the rebuild
+  position and the current replay position are then absorbed (catch-up,
+  bounded by the time the rebuild took) and state plus snapshots precede
+  the first frame, as before. Obsolete results are dropped silently.
+* Allocator trimming (ADR-0011) runs on the worker after publication,
+  outside the lock.
+* Protected `/api/v2` routes authenticate and authorize before any
+  state-dependent check (epoch, generation, existence of sessions or
+  references); unauthorized requests receive the same 401/403 regardless
+  of the request content (CR-012).

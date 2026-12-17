@@ -71,3 +71,65 @@ All gates mandatory for replay-only v0.0.3. Report PASS/FAIL/BLOCKED/DEFERRED wi
 | R10 Engineering | Existing Rust/web/CI/package smoke and replay trace regression tests; pinned synthetic research CI; license/privacy audit with verified tools; actual screenshots synthetic; documentation, ADRs, migration guide, release notes, STATE/HISTORY. Linux and Windows CI on exact candidate. |
 
 Release is replay-only. Native AC EVO, MoTeC i2 timing validation, physical tablet/Wi-Fi, controlled unit/sign verification and actual game performance remain deferred; no release may imply these have passed. Do not merge/tag/publish without separate approval. Do not implement SPEC-004.
+
+## 9. Final phase before v0.0.3 (owner authorization, 2026-12-17)
+
+After the review of candidate `2d78642` (CI 49955561484) and documentation
+commit `abd6c18` (CI 49956834592), the owner accepted the architecture,
+numerical approach, causal alignment, storage migration, protocol
+versioning and conservative presentation in principle and authorized a
+final implementation and hardening phase on `spec-003/reference-engine`.
+Publication is not authorized; merge, tag, release, SPEC-004 and native
+AC EVO integration remain excluded.
+
+### 9.1 Accepted exceptions (original results preserved)
+
+| ID | Exception | Original requirement and result |
+|---|---|---|
+| EX-001 | R03 anchor count. R03 stays **PARTIAL** with an owner-approved release exception. No threshold, guard or rejection rule may be relaxed or tuned against the failing pair; no further optimization is required for it. | >= 60 accepted anchors per pair; 14 of 15 pairs meet it, one pair has 59. All 15 meet LOAO RMS <= 5 m and normalized-vs-anchored RMS <= 6 m. |
+| EX-002 | Bandwidth during accelerated replay. 10x replay is a stress scenario; fidelity is not reduced to meet the typical-use budget. | <= 1 Mbit/s per client for typical subscriptions (unchanged for 1x); measured 4.384 Mbit/s per client at 10x Engineer with four references. |
+
+Mandatory at every replay speed: bounded queues and memory, explicit
+backpressure, healthy-client isolation, correct comparison revisions and
+epochs, reliable cancellation, bounded shutdown, no silent loss of
+reliable protocol events.
+
+### 9.2 Review findings and additions
+
+| ID | Priority | Requirement (summary; ADR) |
+|---|---|---|
+| CR-012 | Low | Authentication and authorization precede every state-dependent validation on protected routes; unauthorized requests do not reveal epochs, generations, resources, references or the active session. |
+| CR-013 | Medium | Comparison preparation and prefix rebuilds never run under the hub lock or on async workers; a result prepared for an obsolete session load, selection request, epoch or generation is never published; rebuild work is bounded and cancellable; trimming runs outside the lock (ADR-0007 amendment 1). |
+| CR-014 | Medium | A complete real interval at 1x with four references, 3 healthy + 1 slow clients and real retrospective corrections: average and rolling-peak bandwidth, correction frequency and sizes, CPU, RSS, cadence, browser latency and rendering, isolation, ordering, shutdown. Typical-use targets unchanged. |
+| CR-015 | Medium | Bounded, reproducible Windows CI stress on synthetic data (reference preparation and replacement, four-reference comparisons, prefix rebuilds, session switches, seeks, reconnects, cancellation) with working set, private bytes and peaks. Not a substitute for native Windows validation (SPEC-005). |
+| CR-016 | Low | Process-wide allocator configuration contract (ADR-0011). |
+| CR-017 | P0 | Four-digit PIN pairing as the default for loopback and private LAN binds, single-use, five-minute window, bounded attempts with global lockout, deliberate local rearming; high-entropy codes optional and required for non-private or wildcard binds (ADR-0009). |
+| CR-018 | P0 | Simulator-independent track geometry and vehicle-position model, provider interfaces, opt-in position stream, `track.map` widget in the Drive preset; synthetic geometry and positions for development; explicit unavailable state for real MoTeC recordings (ADR-0010). |
+
+### 9.3 Additional gates
+
+| Gate | Required evidence |
+|---|---|
+| R11 Simplified pairing and authentication security | Backend and browser tests: valid viewer and operator PIN, invalid PIN, leading zeroes, distinct role PINs, automatic role assignment, single use, concurrent consumption, expiry, per-client and global failure limits, distributed guessing, local rearm, invalidation of previous PINs, sessions surviving lockout, viewer rejection on operator routes, CSRF/authorization regressions, private/non-private/wildcard bind policy, optional high-entropy mode, touch and keyboard entry, automatic submission, reconnect without re-entry. Synthetic pairing-screen screenshots with non-production values. |
+| R12 Track geometry and position visualization | Data model (serialization, identity, versioning, coordinate systems, open/closed/multiple sections, missing/invalid/stale positions, provenance, bounds, malformed input); rendering (known synthetic positions within a documented tolerance, aspect ratio, zoom, fixed and heading-relative orientation, up to 60 vehicles, own vehicle, bounded trails, no interpolation across discontinuities, no stale marker shown as current); replay and protocol (seek, pause, source switch, epochs, geometry change, reconnect, stale rejection, compatibility, slow clients, shutdown); UI (palette, editor, Drive preset, profile compatibility, persistence, export/import, cursor synchronization where a valid mapping exists, real-MoTeC unavailable state, no synthetic positions in real sessions, viewports at DPR 1/2, keyboard and touch); synthetic screenshots; performance for 1, 10 and 60 vehicles, multiple clients, active comparisons and slow clients. |
+
+R05 additionally requires the CR-014 benchmark and a final 30-minute Linux
+soak on the final implementation (real replay with four references,
+reference replacement, seeks, session switches, reconnects, dashboard
+interaction, pairing and session lifecycle, slow client, explicitly
+synthetic map activity with geometry switching and position
+discontinuities, client cancellation). Synthetic positions are never
+injected into a real MoTeC session.
+
+### 9.4 Accepted limitations of the replay-only v0.0.3
+
+No independently verified real lap boundaries, lap times or track
+position; no verified Bridge-to-Gantry timing; about 34-38 % causal live
+availability on the real pairs before correction; curvature alignment is
+an estimate; no automatic PB or theoretical best; no validated native AC
+EVO integration or opponent positions; no learned real track geometry;
+existing MoTeC recordings carry no verified world coordinates; MoTeC i2
+cross-check outstanding; physical tablet, Wi-Fi latency, Windows Service
+and full native Windows resource validation deferred; no vehicle-balance
+classification or setup recommendations. The provisional horizon is not
+increased to raise availability.

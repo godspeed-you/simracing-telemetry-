@@ -36,3 +36,37 @@ recordings are planned for the rig sessions:
   consistency targets do not replace this).
 - **Synchronized capture:** native raw recording (`simtel raw-record`)
   and the MoTeC export of the same runs, for unit/sign verification.
+
+## Native positions and track map (from SPEC-003B CR-018, 2026-12-17)
+
+The v0.0.3 track map (ADR-0010, `docs/TRACK-MAP.md`) works on synthetic
+geometry and positions only and reports real MoTeC recordings as
+unavailable. A native position provider may be enabled only after these
+are investigated and validated on the owner's installed game version (the
+field names are investigation targets from unofficial sources, not
+compatibility guarantees):
+
+- availability and semantics of `car_coordinates` and `npos`;
+- player, opponent and focused-vehicle identification; active vehicle
+  count;
+- coordinate axes, orientation, units and scale; heading representation;
+- native track and layout identity (Touristenfahrten vs closed-circuit
+  Nordschleife, GP, combined);
+- position update frequency, freshness and consistency between vehicles;
+- respawns, teleportation, reverse driving, pit lane, paused sessions,
+  replays;
+- tourist-layout timing and geometry and closed-circuit layouts.
+
+Automatic geometry learning (provider interface prepared in v0.0.3):
+collect a valid trajectory on an unknown layout, keep partial geometry
+while exploring, detect discontinuities, separate pit lane and other
+sections where possible, simplify without materially distorting the
+shape, record provenance (`learned`, never "verified centreline"), store
+locally, reuse and refine with further valid trajectories, and version or
+invalidate on layout identity or geometry changes. No bundled proprietary
+track assets and no Internet dependency.
+
+Also deferred here from SPEC-003B: physical tablet and Wi-Fi latency
+validation of the map and pairing screen, Windows Service operation of the
+local pairing rearm, and full native Windows resource validation (the
+CR-015 CI stress is synthetic and short).
