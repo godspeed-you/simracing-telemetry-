@@ -3,7 +3,10 @@ Status: proposed target architecture; ADRs record rationale. The v0.0.1
 release (SPEC-001, replay-only), the v0.0.2 release (SPEC-002,
 replay-only server and dashboard) and the v0.0.3 release (SPEC-003B,
 replay-only reference engine, PIN pairing and track map) implement the
-parts listed under "Implementation status" below.
+parts listed under "Implementation status" below. The v0.0.4 candidate
+(SPEC-005A, native AC EVO acquisition) is implemented on its branch and
+marked as such in the table; it is not released and not validated on the
+real game.
 Everything else in this document is still design, not implementation.
 
 ## Components
@@ -41,7 +44,8 @@ Evidence: `docs/evidence/SPEC-001.md` and `docs/evidence/SPEC-002.md`.
 | `telemetry-storage`: SQLite catalog, checksummed zstd chunk files, crash recovery, single-writer lock, read-only handles | yes | fault injection at 3 points, killed-process recovery, 8 in-process and 3 multi-process concurrency tests | review findings CR-001 reproduced and fixed; the fix has not been re-reviewed independently | retention, disk-full during live recording (SPEC-002+), schema migrations (none needed yet), free-space precheck on Windows |
 | `telemetry-replay`: merge order, real/virtual clock, pause/seek/speed/loop, fault injection, bounded output and control queues | yes | 22 tests; real-data 10x, loop and determinism runs (Linux, local) | review finding CR-002 reproduced and fixed; not re-reviewed independently | — |
 | `telemetry-inventory`: archive/directory inventory, safe extraction | yes | unit and integration tests; owner archive (Linux, local) | no | `.rpy` files (none in the archive) |
-| `telemetry-acevo`: configuration-driven raw shared-memory recorder | contract only, **no ABI** | synthetic tests; real Windows named mapping in CI | no | the entire native AC EVO integration (SPEC-005) |
+| `telemetry-acevo` (SPEC-005A candidate, v0.0.4): ABI ledger, versioned decoder, read-only acquisition with reconnect, raw format version 2 and concurrent recorder, live source, raw replay import, synthetic game (ADR-0012 to ADR-0014, `docs/NATIVE-SOURCE.md`) | yes (candidate); the ledger is **provisional** | 29 synthetic tests on Linux and Windows CI (decoder, acquisition, recorder, live == raw replay, real-time synthetic game through real named mappings on Windows) | **no**: not reproduced on the owner's real captures yet, no rig test | validation on the real game and an evidence-based ledger (A-N01 to A-N05); position, timing, map (SPEC-005B); Windows lifecycle, tablet, gaming impact (SPEC-005C) |
+| `telemetry-server` live source (SPEC-005A candidate, v0.0.4): hub live mode, source states, epochs per connection, channel resolution by canonical role, command rejection (ADR-0014, `docs/PROTOCOL-005A.md`) | yes (candidate) | 5 integration tests incl. the native adapter end to end with recording and restart; Playwright live spec with the synthetic game | no | physical tablet and WLAN (SPEC-005C) |
 | `telemetry-cli` (`simtel`) | yes | CLI integration tests incl. parallel processes | no | — |
 | `telemetry-server`: Axum/hyper HTTP + WebSocket, one shared replay hub (30/60 Hz ticks, per-client replaceable frame slot + bounded reliable queue, epochs), catalog over read-only store handles, pairing/roles/CSRF/Host-Origin policy, optional rustls TLS, embedded assets (ADR-0004, `docs/PROTOCOL-002.md`) | yes | unit tests, Rust/TS golden vectors, 17 integration tests (security, fanout and slow clients, control path, epochs, source switch under load, shutdown bound, CLI import while serving); release smoke and real-data benchmarks and 30-min soak (Linux, local) | internal review only (`docs/evidence/SPEC-002.md` §review); no independent review yet | native live source (SPEC-005); reverse-proxy deployment |
 | Frontend (`web/`): Svelte 5 + TypeScript, telemetry store with bounded rings, typed widget registry (13 widgets), layout schema/profiles/editor, Canvas plots (`docs/WIDGETS-002.md`) | yes | vitest unit tests; Playwright Chromium e2e at 800×480 to 2560×1440, DPR 1/2, touch and keyboard; WebKit smoke in CI only | no | physical tablet (SPEC-005); reference/delta widgets (SPEC-003) |
@@ -105,6 +109,19 @@ rearm (server terminal or loopback admin listener with a token file)
 clears; high-entropy codes remain available and are required for
 wildcard and non-private binds. Sessions after pairing are unchanged
 (256-bit tokens, CSRF, roles).
+
+## Native live source (SPEC-005A candidate, ADR-0014)
+
+`simtel serve --source acevo` attaches one live source to the hub instead
+of a replay. An acquisition thread polls the three named mappings
+read-only, hands every observation to a recorder queue (writer thread,
+raw format version 2) and to the decoder, and pushes decoded events into
+a bounded queue that the hub's pump thread drains. No stage waits for the
+next: a full recorder queue becomes a `RecorderGap` in the file, a full
+event queue becomes dropped samples with an explicit overflow gap, a slow
+browser is handled by the unchanged per-client slots. Decoding never runs
+under the hub lock. Every (re)connection, producer reset or identity
+change is a new epoch. Details: `docs/NATIVE-SOURCE.md`.
 
 ## Data path
 Source produces typed envelopes with monotonic acquisition time, source timestamp if available, sequence, channel validity, session identity and capabilities. Recorder subscribes before display decimation. Analysis consumes timestamped data without UI coupling. Bounded queues; acquisition never waits for a slow browser. Recorder overflow must emit explicit gap events and mark recording incomplete, not silently lose samples. Fanout coalesces stale display samples; reliable control/session events separate from replaceable samples. Disconnects invalidate data, reconnect sends fresh snapshot and schema. Use virtual clock for deterministic replay, no wall-clock dependencies in analysis.

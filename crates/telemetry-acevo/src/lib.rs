@@ -7,7 +7,8 @@
 //!   observations to canonical samples, shared by live acquisition and
 //!   raw replay.
 //! * [`acquire`]: the read-only polling engine with reconnect and stale
-//!   handling; [`region`] and (on Windows) [`windows`] provide the regions.
+//!   handling; [`region`] and (on Windows) the `windows` module provide the
+//!   regions.
 //! * [`raw`]: the checksummed raw recording format, versions 1 and 2
 //!   (ADR-0013); [`capture`]: the concurrent recorder; [`recorder`]: the
 //!   version-1 discovery recorder of v0.0.1 to v0.0.3.

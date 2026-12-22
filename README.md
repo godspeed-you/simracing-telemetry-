@@ -16,9 +16,16 @@ verified (SPEC-005), and no timing or track position is verified against
 an independent source. See `STATE.md` and `ARCHITECTURE.md`.
 
 The published Linux binary of v0.0.3 needs glibc 2.35 or newer (see
-`docs/OPERATIONS.md`). Work in progress on `spec-005/native-acquisition`:
-SPEC-005A, native AC EVO acquisition for v0.0.4
-(`docs/specifications/SPEC-005A.md`); not released, not validated.
+`docs/OPERATIONS.md`).
+
+**Candidate on `spec-005/native-acquisition` (v0.0.4, SPEC-005A; not
+released, not validated on the real game):** native Assetto Corsa EVO
+acquisition on Windows. `simtel.exe serve --source acevo` shows live core
+telemetry in the existing dashboard and can record raw data;
+`simtel raw-inspect`, `raw-decode` and `import FILE.straw` verify, decode
+and replay recordings on any platform. The ABI ledger is provisional and
+every native channel is marked unverified. See `docs/NATIVE-SOURCE.md`,
+`docs/ACEVO-ABI.md` and the gate status in `docs/evidence/SPEC-005A.md`.
 
 ## Build and try (synthetic data)
 
@@ -58,7 +65,9 @@ recordings outside the repository; never commit them.
 | Schema / storage (incl. concurrency) / replay | `docs/SCHEMA.md`, `docs/STORAGE.md`, `docs/REPLAY.md` |
 | MoTeC LD notes and cross-check | `docs/formats/MOTEC-LD.md` |
 | Owner data inventory | `docs/data/MOTEC-INVENTORY.md` |
-| AC EVO ABI status | `docs/ACEVO-ABI.md` |
+| AC EVO ABI ledger and status | `docs/ACEVO-ABI.md`, `docs/abi/` |
+| Native source, raw format, protocol additions (SPEC-005A) | `docs/NATIVE-SOURCE.md`, `docs/formats/STRAW.md`, `docs/PROTOCOL-005A.md`, ADR-0012 to ADR-0014 |
+| Owner runbook for the gaming PC (German) | `docs/capture/RUNBOOK-005A.de.md` |
 | Dependencies and licenses | `docs/DEPENDENCIES.md` |
 | Evidence and gate table | `docs/evidence/SPEC-001.md` |
 | Release notes | `docs/releases/` |
@@ -78,7 +87,7 @@ recordings outside the repository; never commit them.
 | `telemetry-storage` | SQLite catalog + checksummed zstd chunk files |
 | `telemetry-replay` | deterministic replay engine (virtual/real clock) |
 | `telemetry-inventory` | safe archive/directory inventory and extraction |
-| `telemetry-acevo` | raw shared-memory recorder contract (ABI unverified) |
+| `telemetry-acevo` | AC EVO adapter: ABI ledger, decoder, read-only acquisition, raw recorder and replay (candidate; ledger provisional) |
 | `telemetry-analysis` | pure reference-comparison algorithms (SPEC-003B) |
 | `telemetry-reference` | reference service over the store, used by CLI and server (SPEC-003B) |
 | `telemetry-track` | track geometry and vehicle-position model, providers, position wire format (SPEC-003B) |

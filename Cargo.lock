@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-acevo"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-analysis"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1280,7 +1280,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-cli"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "clap",
  "serde",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-core"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1308,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-inventory"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-motec"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "quick-xml",
  "serde",
@@ -1330,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-reference"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1344,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-replay"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "crossbeam-channel",
  "sha2",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-server"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "axum",
  "futures-util",
@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-storage"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "libc",
  "rusqlite",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "telemetry-track"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "serde_json",

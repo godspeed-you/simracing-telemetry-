@@ -146,6 +146,15 @@ exists only for FFI:
   `LocalFree` (Windows; owner-only admin token file, ADR-0009 amendment 1).
 * `telemetry-acevo::windows`: `OpenFileMappingW`, `MapViewOfFile`,
   `VirtualQuery`, `UnmapViewOfFile`, `CloseHandle`, and volatile reads of the
-  mapped view.
+  mapped view (read-only; SPEC-005A uses the same code for the live
+  source). Added in SPEC-005A: `GetDiskFreeSpaceExW` (free-space floor of
+  the raw recorder) and, for the synthetic test producer only,
+  `CreateFileMappingW` with a writable view under a non-game name prefix.
+
+SPEC-005A adds no third-party dependency. `telemetry-server` gained
+`telemetry-acevo` as a development (test-only) dependency; the server
+library itself does not depend on the adapter. The community descriptions
+of the AC EVO interface are not dependencies and no code or text of them
+is in the repository (`docs/ACEVO-ABI.md`).
 
 Each block has a `SAFETY:` comment that states its invariants.

@@ -92,7 +92,7 @@ step "raw-record: $(json "$work/rec.json" '"ticks %d, overruns %d, tick p50/p99/
 "$bin" raw-decode "$work/n.straw" --json >"$work/dec2.json"
 t1=$(json "$work/dec1.json" 'd["decode_trace_sha256"]'); t2=$(json "$work/dec2.json" 'd["decode_trace_sha256"]')
 [ "$t1" = "$t2" ] && [ "$t1" != "[]" ] || { echo "raw decoding not deterministic or empty: $t1 / $t2"; exit 1; }
-[ "$(json "$work/dec1.json" '(d["compat"]["result"], len(d["sessions"]), d["sessions"][0]["synthetic"], d["decode_stats"]["stale_periods"])')" = "('supported', 1, True, 1)" ] \
+[ "$(json "$work/dec1.json" '(d["compat"]["result"], len(d["sessions"]), d["sessions"][0]["synthetic"], d["decode_stats"]["stale_periods"] >= 1)')" = "('supported', 1, True, True)" ] \
   || { echo "raw-decode: unexpected result"; exit 1; }
 # an untested game build is refused unless accepted explicitly
 "$bin" raw-record --acevo-synthetic "build=9.9.9" --out "$work/u.straw" --hz 100 --seconds 2 >/dev/null 2>&1

@@ -253,6 +253,8 @@ jobs:
           mkdir -p "dist/$name"
           cp "target/release/${{ matrix.exe }}" LICENSE README.md "dist/$name/"
           cp "docs/releases/v${VERSION}.md" "dist/$name/RELEASE-NOTES.md"
+          # SPEC-005A candidate: the owner's rig runbook travels with the binary
+          if [ -f docs/capture/RUNBOOK-005A.de.md ]; then cp docs/capture/RUNBOOK-005A.de.md "dist/$name/"; fi
           if [ "$RUNNER_OS" = Windows ]; then py=python; else py=python3; fi
           "$py" scripts/third-party-licenses.py "dist/$name/THIRD-PARTY-LICENSES.txt"
           cd dist

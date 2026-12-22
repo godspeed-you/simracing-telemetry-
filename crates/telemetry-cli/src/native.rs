@@ -21,6 +21,7 @@ use telemetry_core::session::Session;
 /// Largest raw recording the tools read.
 const MAX_RAW_BYTES: u64 = 64 << 30;
 
+#[cfg(not(windows))]
 const NOT_WINDOWS: &str = "native AC EVO acquisition needs Windows named shared memory; it is not available on this platform. \
      Recorded .straw files can be inspected, decoded, imported and replayed here.";
 

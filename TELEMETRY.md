@@ -51,6 +51,24 @@ rule version, and none is presented as a verified position or time.
 Role mapping (`roles-1`) names the MoTeC export channels and the source
 units it accepts; a channel with another unit is refused, never guessed.
 
+## Native AC EVO channels (SPEC-005A, ADR-0012)
+
+Native channels are produced by the versioned decoder from the fields of
+the ABI ledger (`docs/ACEVO-ABI.md`), never from offsets elsewhere. They
+are source channels (`acevo.<name>`) with the unit the ledger states and a
+canonical mapping where one exists; the mapping is `verified` only when
+the field's confidence class allows it. Each sample carries the capture
+time of the observation it came from (a monotonic clock, irregular
+cadence); there is no game clock. A value outside the ledger's valid
+range, NaN or Inf is an `invalid` sample; an observation that is too
+short, zero-filled or inconsistent produces no samples; a duplicate
+observation produces none either. Unknown or unsupported fields produce
+no channel: missing, never zero. Canonical gear is the stored index minus
+one (reverse −1, neutral 0, forward 1+), pending the controlled test. The
+steering field is a normalized, car-specific input without a canonical
+mapping. `assist.abs_active` / `assist.tc_active`, positions, lap times
+and track distance are not provided by the native source in this version.
+
 ## Vehicle positions and track geometry (SPEC-003B CR-018, ADR-0010)
 
 Positions are a separate source capability with their own provenance and

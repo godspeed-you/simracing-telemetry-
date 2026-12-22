@@ -17,7 +17,10 @@ The normalized model implements `TELEMETRY.md` in `crates/telemetry-core`.
 | Comparison report | `simtel-comparison-1` | `telemetry-reference::compare` | the report payload changes |
 | Wire protocol | `2` and `1` | `telemetry-server` (`docs/PROTOCOL-003.md`, `docs/PROTOCOL-002.md`) | negotiated per connection |
 | Chunk file | `STDATA01`, format 1 | `telemetry-storage::chunk` | the binary layout changes |
-| Raw recorder | `STRAW001`, version 1 | `telemetry-acevo::raw` | the binary layout changes |
+| Raw recorder | `STRAW001`, version 2 written; versions 1 and 2 read (`docs/formats/STRAW.md`, ADR-0013) | `telemetry-acevo::raw` | the binary layout or the meaning of a frame kind changes |
+| AC EVO ledger | `acevo-shm-1.0/ledger-0-provisional` | `telemetry-acevo::abi` | an offset, unit, validation or confidence class changes; stored as the mapping version of native sessions |
+| AC EVO decoder | `acevo-decoder-1` | `telemetry-acevo::decode` | the channel table or the observation policy changes; stored in the parser string of native sessions |
+| Channel aliases | `aliases-1` | `telemetry-server::roles` | the requested-id to canonical-id table changes |
 
 ## Rules
 
@@ -33,7 +36,7 @@ The normalized model implements `TELEMETRY.md` in `crates/telemetry-core`.
 
 ## Model summary
 
-* **Channel descriptor:** stable id (`motec.<name>`), display name, source name
+* **Channel descriptor:** stable id (`motec.<name>`, or `acevo.<name>` for the native source), display name, source name
   and short name, source unit, resolved SI unit with table version and caveat,
   scalar type, source conversion, scope, cadence (`Uniform{hz}` or
   `Irregular`), provenance (`Measured` or `Derived{algorithm, version, inputs}`),

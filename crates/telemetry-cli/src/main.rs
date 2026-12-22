@@ -1,4 +1,4 @@
-//! `simtel` — Simracing Telemetry command-line interface (v0.0.3).
+//! `simtel` — Simracing Telemetry command-line interface (v0.0.4 candidate).
 //!
 //! See `docs/CLI.md` for the full reference.
 

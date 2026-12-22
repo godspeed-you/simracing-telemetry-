@@ -1,7 +1,7 @@
-# Operating `simtel serve` (v0.0.3, replay only)
+# Operating `simtel serve`
 
 `simtel serve` serves the dashboard and a replay stream of sessions already in the local store.
-- It has **no live simulator source**. Native AC EVO acquisition is SPEC-005 and is unverified.
+- Without `--source acevo` it has **no live simulator source** (v0.0.3 behaviour, unchanged). The v0.0.4 candidate adds a live native AC EVO source on Windows: section 10 and `docs/NATIVE-SOURCE.md`. It is unvalidated until the rig evidence exists.
 - Telemetry is imported with the CLI (`simtel import`), never from the browser.
 - The server needs no Internet access, account, Node or Python. The UI is embedded in the executable.
 
@@ -274,3 +274,35 @@ simtel serve --session <id> --autoplay [--synthetic-field 20]
 `--synthetic-field N` (0-60) adds N-1 synthetic opponents, only on
 synthetic sessions with synthetic geometry (development and benchmarks).
 Position frames go only to v2 clients that opt in; the dashboard does.
+
+## 10. Live native source (SPEC-005A candidate; Windows)
+
+```powershell
+.\simtel.exe serve --source acevo                                   # local dashboard: http://127.0.0.1:8080/
+.\simtel.exe serve --source acevo --record C:\Simtel-Captures\live   # also record raw data
+.\simtel.exe serve --source acevo --lan --bind 192.168.x.y:8080      # tablet on the home network (PIN pairing)
+```
+
+* Ordinary user, normal PowerShell. No administrator rights, no
+  installation, no service. Windows may ask once whether the program may
+  accept connections on private networks; that is the operator's decision
+  and nothing is changed automatically.
+* Start order does not matter: the server waits for the game and follows
+  its restarts. The top bar shows `LIVE` and the source state (`waiting`,
+  `live`, `stale`, `disconnected`, `unsupported`) and `REC` while
+  recording.
+* `--browser-control` has no effect on a live source: there is no playback
+  to control, and no browser endpoint controls the game or the recorder.
+* `--acevo-hz` (default 200) is the polling rate, not a claim about what
+  is captured; the achieved intervals are in `/api/v1/diagnostics`
+  (`live.acquisition.tick_interval`).
+* Recording: one new file per run in the `--record` directory; it stops at
+  `--record-max-mib` (default 4096) or below 2 GiB free space and says so
+  (`REC stopped`), the live view continues. Verify a file with
+  `simtel raw-inspect FILE`. **Recordings contain the player name from the
+  game's memory; keep them private.**
+* After a game update the source reports `unsupported` until the ABI
+  ledger is revalidated (`docs/ACEVO-ABI.md`); recording still works.
+* Everything else in this document (pairing, LAN restrictions, TLS,
+  limits, diagnostics) applies unchanged. The exact owner procedure for the
+  rig tests is `docs/capture/RUNBOOK-005A.de.md`.
