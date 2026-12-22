@@ -15,6 +15,7 @@ Results and conclusions: `docs/research/` and `docs/evidence/SPEC-003A.md`.
 | `simref/` | Python research library: corpus access, distance, geometry, events, lap classification, overlap, alignment, metrics, synthetic model, evaluation, test fixtures |
 | `experiments/` | one script per investigation; `run_all.py` runs them all |
 | `tests/` | deterministic unit tests on synthetic data only (no private data needed) |
+| `acevo/analyze.py` | SPEC-005A ABI research on native raw captures: internal consistency of a capture and comparison with the MoTeC export of the same run (pedal-event alignment). Reads the private CSV export of `simtel raw-decode --dump-fields` and a private `ld-dump`; prints JSON. Not covered by the CI tests (it needs private data); results are in `docs/evidence/SPEC-005A.md` as aggregates only |
 | `requirements.txt` | pinned research dependencies |
 
 ## Dependencies
