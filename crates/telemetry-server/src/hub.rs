@@ -23,7 +23,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use telemetry_core::sample::SampleValidity;
 use telemetry_core::session::{Session, SessionId};
-use telemetry_core::source::{EndReason, SourceEvent, TelemetrySource};
+use telemetry_core::source::{
+    EndReason, LiveProbe, LiveSource, LiveState, LiveStatus, SourceEvent, TelemetrySource,
+};
 use telemetry_replay::{
     Control, ControlError, ReplayConfig, ReplayController, ScheduledControl, Speed,
 };
@@ -235,6 +237,58 @@ struct LoadedSession {
     infos: Vec<ChannelInfo>,
     channels_json: String,
     by_id: HashMap<String, u32>,
+    /// Canonical id -> channel index (first available channel wins).
+    by_canonical: HashMap<String, u32>,
+    /// The session of the live source: no stored samples.
+    live: bool,
+}
+
+impl LoadedSession {
+    fn new(id: SessionId, session: Session, item: CatalogItem, live: bool) -> LoadedSession {
+        let mut infos: Vec<ChannelInfo> = session.meta.channels.iter().map(channel_info).collect();
+        crate::catalog::enrich(&mut infos, &session);
+        let channels_json = serde_json::to_string(&infos).unwrap_or_else(|_| "[]".into());
+        let by_id = infos.iter().map(|c| (c.id.clone(), c.index)).collect();
+        let mut by_canonical = HashMap::new();
+        for c in infos.iter().filter(|c| c.status == "available") {
+            if let Some(k) = &c.canonical_id {
+                by_canonical.entry(k.clone()).or_insert(c.index);
+            }
+        }
+        LoadedSession {
+            id,
+            session: Arc::new(session),
+            item,
+            infos,
+            channels_json,
+            by_id,
+            by_canonical,
+            live,
+        }
+    }
+
+    /// Channel index of a requested id: the channel with that id, else a
+    /// channel carrying the canonical id the request stands for
+    /// (`roles::canonical_for`, ADR-0014 §8).
+    fn resolve(&self, requested: &str) -> Option<(u32, bool)> {
+        if let Some(&ix) = self.by_id.get(requested) {
+            return Some((ix, false));
+        }
+        let c = crate::roles::canonical_for(requested)?;
+        self.by_canonical.get(c).map(|&ix| (ix, true))
+    }
+}
+
+/// The attached live source (ADR-0014).
+struct LiveRt {
+    probe: Arc<dyn LiveProbe>,
+    status: LiveStatus,
+    /// Newest sample per channel of the current epoch: time, value, validity.
+    latest: Vec<Option<(i64, f64, u8)>>,
+    /// Stream position at the last source event, and when it arrived.
+    anchor: (i64, Instant),
+    stop: Arc<AtomicBool>,
+    pump: Option<JoinHandle<()>>,
 }
 
 struct ActiveReplay {
@@ -283,6 +337,7 @@ struct Inner {
     track_reset: [bool; 2],
     load_seq: u64,
     cmp: CmpState,
+    live: Option<LiveRt>,
 }
 
 /// Counters for `/api/v1/diagnostics` (all bounded).
@@ -406,6 +461,9 @@ pub struct StateMsg {
     pub control: ControlInfo,
     pub last_command: Option<LastCommand>,
     pub error: Option<String>,
+    /// Live source only (ADR-0014 §7); absent for replay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<LiveStatus>,
 }
 
 fn json(v: &impl Serialize) -> Text {
@@ -465,6 +523,7 @@ enum Reject {
     NotReady,
     SourceEnded,
     TooLarge,
+    LiveSource,
 }
 
 impl Reject {
@@ -477,6 +536,7 @@ impl Reject {
             Reject::NotReady => "not_ready",
             Reject::SourceEnded => "source_ended",
             Reject::TooLarge => "too_large",
+            Reject::LiveSource => "live_source",
         }
     }
 }
@@ -529,6 +589,7 @@ impl Hub {
                 track_seq: [0, 0],
                 track_reset: [true, true],
                 load_seq: 0,
+                live: None,
             }),
             control: tokio::sync::Mutex::new(()),
             cmpw: Arc::new(CmpWorker::default()),
@@ -571,10 +632,15 @@ impl Hub {
             epoch: i.epoch,
             session_id: i.session.as_ref().map(|s| s.id.as_str().to_string()),
             position_ns: i.position_ns,
-            duration_ns: i.session.as_ref().map_or(0, |s| s.item.duration_ns),
+            // a live stream has no end: its duration is its position
+            duration_ns: match &i.live {
+                Some(_) => i.position_ns,
+                None => i.session.as_ref().map_or(0, |s| s.item.duration_ns),
+            },
             speed: i.speed,
-            mode: "replay",
-            synthetic: i.session.as_ref().is_some_and(|s| s.item.synthetic),
+            mode: if i.live.is_some() { "live" } else { "replay" },
+            synthetic: i.session.as_ref().is_some_and(|s| s.item.synthetic)
+                || i.live.as_ref().is_some_and(|l| l.status.synthetic),
             source_connected: i.source_connected,
             control: ControlInfo {
                 enabled: self.auth.control_enabled,
@@ -583,6 +649,7 @@ impl Hub {
             },
             last_command: i.last_command.clone(),
             error: i.error.clone(),
+            source: i.live.as_ref().map(|l| l.status.clone()),
         }
     }
 
@@ -600,13 +667,25 @@ impl Hub {
             .filter(|(_, b)| **b)
             .map(|(k, _)| k as u32)
             .collect();
-        let unavailable: Vec<&String> = c
-            .requested
-            .as_ref()
-            .map(|r| r.iter().filter(|id| !s.by_id.contains_key(*id)).collect())
-            .unwrap_or_default();
+        let mut unavailable: Vec<&String> = Vec::new();
+        // requested id -> channel index, for ids resolved by canonical role
+        let mut aliases = std::collections::BTreeMap::new();
+        for id in c.requested.iter().flatten() {
+            match s.resolve(id) {
+                Some((ix, true)) => {
+                    aliases.insert(id.as_str(), ix);
+                }
+                Some(_) => {}
+                None => unavailable.push(id),
+            }
+        }
+        let aliases = if aliases.is_empty() {
+            String::new()
+        } else {
+            format!(",\"aliases\":{}", serde_json::to_string(&aliases).ok()?)
+        };
         let text = format!(
-            "{{\"type\":\"schema\",\"epoch\":{},\"generation\":{},\"session\":{},\"channels\":{},\"subscribed\":{},\"unavailable\":{}}}",
+            "{{\"type\":\"schema\",\"epoch\":{},\"generation\":{},\"session\":{},\"channels\":{},\"subscribed\":{},\"unavailable\":{}{aliases}}}",
             i.epoch,
             i.generation,
             serde_json::to_string(&s.item).ok()?,
@@ -624,7 +703,20 @@ impl Hub {
             if !on {
                 continue;
             }
-            if let Some((t, v, val)) = latest_at(&s.session, ch, i.position_ns) {
+            let at = match &i.live {
+                Some(l) => l
+                    .latest
+                    .get(ch)
+                    .copied()
+                    .flatten()
+                    .map(|(t, v, q)| match q {
+                        V_VALID if v.is_finite() => (t, Some(v), "valid"),
+                        V_STALE if v.is_finite() => (t, Some(v), "stale"),
+                        _ => (t, None, "invalid"),
+                    }),
+                None => latest_at(&s.session, ch, i.position_ns),
+            };
+            if let Some((t, v, val)) = at {
                 latest.push(serde_json::json!({"ch": ch, "t_ns": t, "v": v, "validity": val}));
             }
         }
@@ -652,7 +744,7 @@ impl Hub {
                     if n >= self.limits.max_channels {
                         break;
                     }
-                    if let Some(&ix) = s.by_id.get(id)
+                    if let Some((ix, _)) = s.resolve(id)
                         && !v[ix as usize]
                     {
                         v[ix as usize] = true;
@@ -665,7 +757,7 @@ impl Hub {
                     if n >= self.limits.max_channels {
                         break;
                     }
-                    if info.status == "available" && info.sample_count > 0 {
+                    if info.status == "available" && (s.live || info.sample_count > 0) {
                         v[k] = true;
                         n += 1;
                     }
@@ -795,6 +887,11 @@ impl Hub {
     /// superseded while it waits is skipped; a result superseded while it
     /// was prepared is dropped (ADR-0007 amendment 1).
     pub async fn reload_comparison(self: &Arc<Self>) {
+        if self.is_live() {
+            // No comparison against a live stream in this version: native
+            // position and timing are not validated (ADR-0014 §10).
+            return;
+        }
         let request = self.reload_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let _gate = self.reload_gate.lock().await;
         if self.reload_seq.load(Ordering::SeqCst) != request {
@@ -1060,6 +1157,7 @@ impl Hub {
     pub fn tick(&self, n: u64) {
         let now_us = self.now_us();
         let mut i = self.lock();
+        self.live_tick(&mut i, n);
         for (r, &rate_hz) in RATE_HZ.iter().enumerate() {
             if r == 1 && !n.is_multiple_of(2) {
                 continue;
@@ -1165,6 +1263,9 @@ impl Hub {
     /// tell opted-in clients. Dropped if another session was loaded
     /// meanwhile.
     pub async fn reload_track(self: &Arc<Self>) {
+        if self.is_live() {
+            return; // the live map is unavailable (ADR-0014 §10)
+        }
         let (load_seq, session) = {
             let i = self.lock();
             (i.load_seq, i.session.as_ref().map(|s| s.session.clone()))
@@ -1253,34 +1354,7 @@ impl Hub {
                 }
             }
             SourceEvent::Samples(v) => {
-                self.stats
-                    .samples_in
-                    .fetch_add(v.len() as u64, Ordering::Relaxed);
-                let nch = i.acc[0].len();
-                let t_max = v.iter().map(|s| s.t_ns).max();
-                for s in &v {
-                    let ch = s.channel as usize;
-                    if ch >= nch {
-                        continue;
-                    }
-                    let w = wire(s);
-                    i.acc[0][ch].push(w, now_us);
-                    i.acc[1][ch].push(w, now_us);
-                    if s.t_ns > i.position_ns {
-                        i.position_ns = s.t_ns;
-                    }
-                    let win = &mut i.rate_window[ch];
-                    if win.1 == i64::MIN {
-                        *win = (0, s.t_ns, s.t_ns);
-                    }
-                    win.0 += 1;
-                    win.2 = s.t_ns;
-                    if win.2 - win.1 >= RATE_WINDOW_NS {
-                        let hz = (win.0.saturating_sub(1)) as f64 * 1e9 / (win.2 - win.1) as f64;
-                        *win = (0, i64::MIN, i64::MIN);
-                        i.observed_hz[ch] = hz as f32;
-                    }
-                }
+                let t_max = self.ingest_samples(&mut i, &v, now_us);
                 if let Some(t) = t_max
                     && i.cmp.epoch == i.epoch
                 {
@@ -1290,16 +1364,7 @@ impl Hub {
             }
             SourceEvent::Gap {
                 channels, from_ns, ..
-            } => {
-                let all: Vec<u32> = (0..i.acc[0].len() as u32).collect();
-                for ch in channels.unwrap_or(all) {
-                    for r in 0..2 {
-                        if let Some(a) = i.acc[r].get_mut(ch as usize) {
-                            a.push(WireSample::gap(from_ns), now_us);
-                        }
-                    }
-                }
-            }
+            } => Self::ingest_gap(&mut i, channels, from_ns, now_us),
             SourceEvent::Disconnected { at_ns } => {
                 for r in 0..2 {
                     for a in i.acc[r].iter_mut() {
@@ -1364,6 +1429,304 @@ impl Hub {
                 }
                 i.paused = false;
                 self.broadcast_state(&mut i);
+            }
+        }
+    }
+
+    /// Append samples to the accumulators; returns the newest sample time.
+    fn ingest_samples(
+        &self,
+        i: &mut Inner,
+        v: &[telemetry_core::source::Sample],
+        now_us: u64,
+    ) -> Option<i64> {
+        self.stats
+            .samples_in
+            .fetch_add(v.len() as u64, Ordering::Relaxed);
+        let nch = i.acc[0].len();
+        let t_max = v.iter().map(|s| s.t_ns).max();
+        for s in v {
+            let ch = s.channel as usize;
+            if ch >= nch {
+                continue;
+            }
+            let w = wire(s);
+            i.acc[0][ch].push(w, now_us);
+            i.acc[1][ch].push(w, now_us);
+            if s.t_ns > i.position_ns {
+                i.position_ns = s.t_ns;
+            }
+            if let Some(l) = i.live.as_mut()
+                && let Some(slot) = l.latest.get_mut(ch)
+            {
+                *slot = Some((w.t_ns, w.value, w.validity));
+            }
+            let win = &mut i.rate_window[ch];
+            if win.1 == i64::MIN {
+                *win = (0, s.t_ns, s.t_ns);
+            }
+            win.0 += 1;
+            win.2 = s.t_ns;
+            if win.2 - win.1 >= RATE_WINDOW_NS {
+                let hz = (win.0.saturating_sub(1)) as f64 * 1e9 / (win.2 - win.1) as f64;
+                *win = (0, i64::MIN, i64::MIN);
+                i.observed_hz[ch] = hz as f32;
+            }
+        }
+        t_max
+    }
+
+    fn ingest_gap(i: &mut Inner, channels: Option<Vec<u32>>, from_ns: i64, now_us: u64) {
+        let all: Vec<u32> = (0..i.acc[0].len() as u32).collect();
+        for ch in channels.unwrap_or(all) {
+            for r in 0..2 {
+                if let Some(a) = i.acc[r].get_mut(ch as usize) {
+                    a.push(WireSample::gap(from_ns), now_us);
+                }
+            }
+        }
+    }
+
+    // ----------------------------------------------------------------- live
+
+    /// Attach the live source (ADR-0014). The hub then has no replay: the
+    /// source's events drive the session, the epochs and the lifecycle.
+    /// At most one live source; it stays attached until shutdown.
+    pub fn attach_live(self: &Arc<Self>, mut src: Box<dyn LiveSource>) -> std::io::Result<()> {
+        let probe = src.probe();
+        let stop = Arc::new(AtomicBool::new(false));
+        let generation = {
+            let mut i = self.lock();
+            if i.live.is_some() || i.replay.is_some() || i.session.is_some() {
+                return Err(std::io::Error::other("a source is already active"));
+            }
+            i.generation += 1;
+            i.live = Some(LiveRt {
+                status: probe.status(),
+                probe,
+                latest: Vec::new(),
+                anchor: (0, Instant::now()),
+                stop: stop.clone(),
+                pump: None,
+            });
+            self.live_lifecycle(&mut i);
+            self.broadcast_state(&mut i);
+            i.generation
+        };
+        let hub = self.clone();
+        let stop2 = stop.clone();
+        let pump = std::thread::Builder::new()
+            .name("simtel-live-pump".into())
+            .spawn(move || {
+                loop {
+                    if stop2.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match src.next_event(Duration::from_millis(50)) {
+                        Ok(Some(ev)) => {
+                            let end = matches!(ev, SourceEvent::Ended { .. });
+                            hub.on_live_event(generation, ev);
+                            if end {
+                                break;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            hub.on_live_closed(generation);
+                            break;
+                        }
+                    }
+                }
+                // Dropping the source stops acquisition and its recorder.
+                drop(src);
+            })?;
+        if let Some(l) = self.lock().live.as_mut() {
+            l.pump = Some(pump);
+        }
+        Ok(())
+    }
+
+    /// Whether a live source is attached.
+    pub fn is_live(&self) -> bool {
+        self.lock().live.is_some()
+    }
+
+    /// Kind of the attached live source (`acevo`), if any.
+    pub fn live_kind(&self) -> Option<String> {
+        self.lock().live.as_ref().map(|l| l.status.kind.clone())
+    }
+
+    /// Lifecycle of the live source from its state and whether a session
+    /// is open (ADR-0014 §6). Returns whether anything changed.
+    fn live_lifecycle(&self, i: &mut Inner) -> bool {
+        let Some(l) = i.live.as_ref() else {
+            return false;
+        };
+        let has = i.session.is_some();
+        let (life, error) = match l.status.state {
+            LiveState::Unsupported => (Lifecycle::Error, Some(l.status.detail.clone())),
+            LiveState::Waiting => (Lifecycle::Idle, None),
+            LiveState::Disconnected if has => (Lifecycle::Ended, None),
+            LiveState::Disconnected => (Lifecycle::Idle, None),
+            LiveState::Paused if has => (Lifecycle::Paused, None),
+            _ if has && i.source_connected => (Lifecycle::Playing, None),
+            _ if has => (Lifecycle::Ended, None),
+            _ => (Lifecycle::Idle, None),
+        };
+        let changed = i.lifecycle != life || i.error != error;
+        i.lifecycle = life;
+        i.error = error;
+        i.paused = life == Lifecycle::Paused;
+        changed
+    }
+
+    /// Refresh the cached source status (4 Hz from the tick) and advance
+    /// the stream position with the monotonic clock between events.
+    fn live_tick(&self, i: &mut Inner, n: u64) {
+        let Some(l) = i.live.as_mut() else { return };
+        if i.lifecycle == Lifecycle::Playing {
+            let pos = l
+                .anchor
+                .0
+                .saturating_add(i64::try_from(l.anchor.1.elapsed().as_nanos()).unwrap_or(i64::MAX));
+            if pos > i.position_ns {
+                i.position_ns = pos;
+            }
+        }
+        if !n.is_multiple_of(15) {
+            return;
+        }
+        let st = l.probe.status();
+        if st != l.status {
+            l.status = st;
+            self.live_lifecycle(i);
+            self.broadcast_state(i);
+        }
+    }
+
+    fn on_live_event(&self, generation: u64, ev: SourceEvent) {
+        let now_us = self.now_us();
+        let mut i = self.lock();
+        if i.generation != generation {
+            return;
+        }
+        // The status is read with the event, so state and data agree.
+        if let Some(l) = i.live.as_mut() {
+            l.status = l.probe.status();
+            l.anchor.1 = Instant::now();
+        }
+        match ev {
+            SourceEvent::Header(h) => {
+                // New source epoch: fresh session, schema and snapshot;
+                // nothing of the previous epoch survives.
+                self.stats.reconnects.fetch_add(1, Ordering::Relaxed);
+                let meta = (*h.session).clone();
+                let id = meta.id.clone();
+                let mut item = crate::catalog::live_item(&meta);
+                item.non_empty = true;
+                let channels = meta
+                    .channels
+                    .iter()
+                    .map(|d| telemetry_core::sample::ChannelData {
+                        descriptor: d.clone(),
+                        timestamps: telemetry_core::sample::Timestamps::Explicit(Vec::new()),
+                        raw: telemetry_core::sample::RawValues::F64(Vec::new()),
+                        validity: telemetry_core::sample::Validity::AllValid,
+                    })
+                    .collect();
+                let loaded = LoadedSession::new(id.clone(), Session { meta, channels }, item, true);
+                let n = loaded.infos.len();
+                let g = i.cmp.generation;
+                i.cmp = CmpState::default();
+                i.cmp.generation = g.wrapping_add(1);
+                i.load_seq += 1;
+                self.cmpw.set_latest(ticket(i.cmp.generation, i.cmp.epoch));
+                i.track = Arc::new(crate::track::TrackPrepared::live_unavailable(id.as_str()));
+                i.session = Some(loaded);
+                i.acc = [
+                    (0..n).map(|_| ChanAcc::default()).collect(),
+                    (0..n).map(|_| ChanAcc::default()).collect(),
+                ];
+                i.rate_window = vec![(0, i64::MIN, i64::MIN); n];
+                i.observed_hz = vec![0.0; n];
+                if let Some(l) = i.live.as_mut() {
+                    l.latest = vec![None; n];
+                }
+                i.source_connected = true;
+                self.bump_epoch(&mut i);
+                self.live_lifecycle(&mut i);
+                self.broadcast_state(&mut i);
+                self.broadcast_schema(&mut i, true);
+            }
+            SourceEvent::Samples(v) => {
+                self.ingest_samples(&mut i, &v, now_us);
+                let pos = i.position_ns;
+                if let Some(l) = i.live.as_mut() {
+                    l.anchor.0 = pos;
+                }
+                if self.live_lifecycle(&mut i) {
+                    self.broadcast_state(&mut i);
+                }
+            }
+            SourceEvent::Gap {
+                channels, from_ns, ..
+            } => Self::ingest_gap(&mut i, channels, from_ns, now_us),
+            SourceEvent::Disconnected { at_ns } => {
+                Self::ingest_gap(&mut i, None, at_ns, now_us);
+                i.source_connected = false;
+                self.live_lifecycle(&mut i);
+                self.broadcast_state(&mut i);
+            }
+            SourceEvent::Paused { .. } | SourceEvent::Resumed { .. } => {
+                self.live_lifecycle(&mut i);
+                self.broadcast_state(&mut i);
+            }
+            SourceEvent::Ended { .. } => {
+                i.source_connected = false;
+                self.live_lifecycle(&mut i);
+                self.broadcast_state(&mut i);
+            }
+            SourceEvent::Seeked { .. }
+            | SourceEvent::SpeedChanged { .. }
+            | SourceEvent::Looped { .. } => {}
+        }
+    }
+
+    fn on_live_closed(&self, generation: u64) {
+        let mut i = self.lock();
+        if i.generation == generation {
+            i.source_connected = false;
+            i.lifecycle = Lifecycle::Error;
+            i.error = Some("the live source stopped unexpectedly".into());
+            self.broadcast_state(&mut i);
+        }
+    }
+
+    /// Stop the live pump (and with it acquisition) with a bounded wait.
+    async fn stop_live(&self) -> bool {
+        let pump = {
+            let mut i = self.lock();
+            let Some(l) = i.live.as_mut() else {
+                return true;
+            };
+            l.stop.store(true, Ordering::SeqCst);
+            // Events still in flight are ignored from now on.
+            let p = l.pump.take();
+            i.generation += 1;
+            p
+        };
+        let Some(join) = pump else { return true };
+        let waited = tokio::time::timeout(
+            STOP_TIMEOUT,
+            tokio::task::spawn_blocking(move || join.join().is_ok()),
+        )
+        .await;
+        match waited {
+            Ok(Ok(true)) => true,
+            _ => {
+                self.stats.stop_timeouts.fetch_add(1, Ordering::Relaxed);
+                eprintln!("simtel serve: the live source did not stop within {STOP_TIMEOUT:?}");
+                false
             }
         }
     }
@@ -1493,6 +1856,10 @@ impl Hub {
         let Ok(_guard) = self.control.try_lock() else {
             return self.reject(&cmd, Reject::Busy);
         };
+        if self.is_live() {
+            // A live source has no transport: nothing to select, play or seek.
+            return self.reject(&cmd, Reject::LiveSource);
+        }
         if cmd.op == "select" {
             return self.cmd_select(&cmd).await;
         }
@@ -1705,11 +2072,8 @@ impl Hub {
                 return Err(Reject::NotReady);
             }
         };
-        let mut infos: Vec<ChannelInfo> = session.meta.channels.iter().map(channel_info).collect();
-        crate::catalog::enrich(&mut infos, &session);
-        let channels_json = serde_json::to_string(&infos).unwrap_or_else(|_| "[]".into());
-        let by_id = infos.iter().map(|c| (c.id.clone(), c.index)).collect();
-        let n = infos.len();
+        let loaded = LoadedSession::new(id, session, item, false);
+        let n = loaded.infos.len();
         let mut i = self.lock();
         i.generation += 1;
         // The previous session's comparison inputs must not be replayed
@@ -1720,14 +2084,7 @@ impl Hub {
         i.load_seq += 1;
         // a rebuild for the previous session is obsolete now
         self.cmpw.set_latest(ticket(i.cmp.generation, i.cmp.epoch));
-        i.session = Some(LoadedSession {
-            id,
-            session: Arc::new(session),
-            item,
-            infos,
-            channels_json,
-            by_id,
-        });
+        i.session = Some(loaded);
         i.acc = [
             (0..n).map(|_| ChanAcc::default()).collect(),
             (0..n).map(|_| ChanAcc::default()).collect(),
@@ -1832,6 +2189,9 @@ impl Hub {
     /// In-process owner control at startup (`--session`, `--autoplay`).
     pub async fn startup_select(self: &Arc<Self>, id: &str, autoplay: bool) -> Result<(), String> {
         let sid = SessionId::parse(id).ok_or_else(|| format!("invalid session id {id:?}"))?;
+        if self.is_live() {
+            return Err("a live source is attached; --session is not available".into());
+        }
         let _g = self.control.lock().await;
         self.select(sid)
             .await
@@ -1852,7 +2212,7 @@ impl Hub {
         // cancel a running rebuild (next 2 s chunk) and stop the worker
         let w = self.cmpw.clone();
         let _ = tokio::task::spawn_blocking(move || w.shutdown()).await;
-        let stopped = self.stop_current().await;
+        let stopped = self.stop_current().await & self.stop_live().await;
         let i = self.lock();
         for c in i.clients.values() {
             c.slot.kill(CLOSE_SHUTDOWN);
@@ -1869,6 +2229,8 @@ impl Hub {
         // Read /proc before taking the hub lock so the tick is never delayed
         // by file I/O.
         let process = crate::diag::process();
+        let probe = self.lock().live.as_ref().map(|l| l.probe.clone());
+        let live = probe.map(|p| p.diagnostics());
         let i = self.lock();
         let channels: Vec<serde_json::Value> = i
             .session
@@ -1946,6 +2308,7 @@ impl Hub {
             },
             "allocator": crate::memory::config(),
             "process": process,
+            "live": live,
         })
     }
 }

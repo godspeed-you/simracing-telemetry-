@@ -46,4 +46,6 @@ workspace = true
 rcgen = "0.14.12"
 tokio-tungstenite = "0.30.0"
 telemetry-motec.workspace = true
+# the native adapter and its synthetic game, for the live-source tests only
+telemetry-acevo.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }

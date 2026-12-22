@@ -19,6 +19,7 @@ pub mod hub;
 pub mod memory;
 mod net;
 pub mod protocol;
+pub mod roles;
 pub mod track;
 mod ws;
 
@@ -252,6 +253,18 @@ impl Server {
 
     pub fn hub(&self) -> Arc<Hub> {
         self.app.hub.clone()
+    }
+
+    /// Attach the live source before [`Server::run`] (ADR-0014). The
+    /// server then serves that source instead of stored replays.
+    pub fn attach_live(
+        &self,
+        src: Box<dyn telemetry_core::source::LiveSource>,
+    ) -> Result<(), ServeError> {
+        self.app
+            .hub
+            .attach_live(src)
+            .map_err(|e| ServeError::Startup(format!("cannot attach the live source: {e}")))
     }
 
     /// Whether the binary embeds the dashboard build.

@@ -211,7 +211,12 @@ fn quality(q: &QualityFlag) -> String {
 }
 
 pub fn channel_info(c: &ChannelDescriptor) -> ChannelInfo {
-    let discrete = c.source_unit == "no" || DISCRETE_IDS.contains(&c.id.as_str());
+    let discrete = c.source_unit == "no"
+        || DISCRETE_IDS.contains(&c.id.as_str())
+        || matches!(
+            c.si_unit(),
+            Some(telemetry_core::units::Unit::Integer | telemetry_core::units::Unit::Boolean)
+        );
     ChannelInfo {
         index: c.index,
         id: c.id.clone(),
@@ -299,6 +304,13 @@ fn base_item(status: &str, m: &SessionMeta) -> CatalogItem {
             rule: OVERLAP_RULE,
         },
     }
+}
+
+/// Catalog entry of the live source's current session (not in the store).
+pub fn live_item(m: &SessionMeta) -> CatalogItem {
+    let mut item = base_item("live", m);
+    item.available_channels = m.channels.iter().filter(|c| c.is_available()).count();
+    item
 }
 
 /// Mark sessions that share car and first lap boundary (D2). Nothing is

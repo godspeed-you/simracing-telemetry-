@@ -358,6 +358,7 @@ async fn capabilities(State(app): AppState, headers: HeaderMap) -> Response {
         Ok(i) => i,
         Err(r) => return r,
     };
+    let live = app.hub.live_kind();
     Json(serde_json::json!({
         "server": "simtel",
         "version": env!("CARGO_PKG_VERSION"),
@@ -369,8 +370,9 @@ async fn capabilities(State(app): AppState, headers: HeaderMap) -> Response {
         "control_enabled": app.auth.control_enabled,
         "pairing_mode": app.auth.mode,
         "role": id.role,
-        "source_modes": ["replay"],
-        "native_sources": [],
+        "source_modes": [if live.is_some() { "live" } else { "replay" }],
+        "native_sources": live.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+        "aliases": crate::roles::ALIASES_VERSION,
         "rates_hz": RATES_HZ,
         "speeds": SPEEDS,
         "limits": {

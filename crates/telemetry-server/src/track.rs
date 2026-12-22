@@ -156,6 +156,22 @@ impl TrackPrepared {
         }
     }
 
+    /// The live native source: positions are not validated (SPEC-005B).
+    pub fn live_unavailable(session_id: &str) -> TrackPrepared {
+        TrackPrepared {
+            session_id: Some(session_id.to_string()),
+            status: "unavailable",
+            reason: Some(
+                "native positions are not validated yet; the live map is not available in this version"
+                    .into(),
+            ),
+            geometry: None,
+            source: None,
+            field: None,
+            opponents: 0,
+        }
+    }
+
     pub fn available(&self) -> bool {
         self.status == "available"
     }
