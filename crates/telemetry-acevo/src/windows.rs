@@ -135,6 +135,16 @@ impl RegionSource for NamedMapping {
     }
 }
 
+/// Opens existing named mappings read-only; never creates one.
+#[derive(Debug, Default)]
+pub struct NamedMappingProvider;
+
+impl crate::acquire::RegionProvider for NamedMappingProvider {
+    fn open(&mut self, mapping_name: &str) -> io::Result<Box<dyn RegionSource>> {
+        Ok(Box::new(NamedMapping::open(mapping_name)?))
+    }
+}
+
 impl Drop for NamedMapping {
     fn drop(&mut self) {
         // SAFETY: base/handle were obtained in `open` and are released once.

@@ -144,8 +144,12 @@ pub fn record<W: Write>(
             "raw bytes only; no decoding; ABI unverified (docs/ACEVO-ABI.md)".into(),
             "consistency is judged from a caller-configured counter only".into(),
         ],
+        capture_mode: None,
+        compat: None,
+        abi: None,
     };
-    let mut w = RawWriter::new(out, &header, limits.zstd_level)?;
+    // The discovery recorder of v0.0.3: format version 1, unchanged.
+    let mut w = RawWriter::with_version(out, &header, limits.zstd_level, crate::raw::VERSION_1)?;
     let mut sum = RecordSummary::default();
     let period = 1_000_000_000u64 / u64::from(limits.rate_hz);
     let mut bufs: Vec<Vec<u8>> = infos.iter().map(|i| vec![0u8; i.captured_size]).collect();

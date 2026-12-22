@@ -152,6 +152,57 @@ pub trait TelemetrySource: Send {
     fn next_event(&mut self, timeout: Duration) -> Result<Option<SourceEvent>, SourceError>;
 }
 
+/// State of a live source (ADR-0014 §3). Replay sources have none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveState {
+    /// The simulator's interface has not been seen yet.
+    Waiting,
+    Live,
+    /// The simulator reports a paused session.
+    Paused,
+    /// The simulator plays one of its own replays (not a stored replay).
+    GameReplay,
+    /// The interface is readable but the producer stopped updating it.
+    Stale,
+    /// The interface disappeared after having been readable.
+    Disconnected,
+    /// The interface is readable but not one this build may decode.
+    Unsupported,
+}
+
+/// What a live source reports about itself. Contains no raw source bytes
+/// and no personal data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveStatus {
+    /// Source kind, e.g. `acevo`.
+    pub kind: String,
+    pub state: LiveState,
+    /// Human-readable reason or qualification of `state`.
+    pub detail: String,
+    /// Compatibility result, e.g. `supported`, `untested_build`.
+    pub compat: Option<String>,
+    /// Interface description and decoder versions in use.
+    pub abi: Option<String>,
+    pub decoder: Option<String>,
+    /// `off`, `on` or `stopped: <reason>`.
+    pub recording: String,
+    /// The source is a synthetic producer (tests, development).
+    pub synthetic: bool,
+}
+
+/// Thread-safe view of a live source for the server (state, counters).
+pub trait LiveProbe: Send + Sync {
+    fn status(&self) -> LiveStatus;
+    /// Bounded diagnostics (counters, rates); no raw bytes, no paths.
+    fn diagnostics(&self) -> serde_json::Value;
+}
+
+/// A live source: the event stream plus its probe.
+pub trait LiveSource: TelemetrySource {
+    fn probe(&self) -> Arc<dyn LiveProbe>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
