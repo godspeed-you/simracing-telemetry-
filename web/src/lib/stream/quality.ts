@@ -3,7 +3,7 @@
 // ended, disconnected and a valid zero can never look alike.
 
 import { V_INVALID, V_STALE } from '../protocol/frame';
-import type { ChannelInfo, Lifecycle } from '../protocol/messages';
+import type { ChannelInfo, Lifecycle, LiveSourceState } from '../protocol/messages';
 import type { ConnState, Latest } from './telemetry.svelte';
 
 export type ValueKind =
@@ -40,7 +40,18 @@ export interface StateInputs {
   hasSchema: boolean;
   frozen: boolean;
   positionNs: number;
+  /** State of the live source; undefined for replay. */
+  live?: LiveSourceState;
 }
+
+/** What a value of a live source is called while the source is not live. */
+const LIVE_LABELS: Partial<Record<LiveSourceState, string>> = {
+  waiting: 'waiting for game',
+  disconnected: 'game disconnected',
+  unsupported: 'unsupported game version',
+  paused: 'game paused',
+  stale: 'no new data',
+};
 
 const LABELS: Record<ValueKind, string> = {
   valid: '',
@@ -57,6 +68,8 @@ const LABELS: Record<ValueKind, string> = {
 export function valueState(ch: ChannelInfo | undefined, latest: Latest | undefined, s: StateInputs): ValueState {
   const mk = (kind: ValueKind, value = NaN, ageNs = NaN, label = LABELS[kind]): ValueState => ({ kind, value, ageNs, label });
   if (s.conn === 'disconnected' || s.conn === 'failed' || s.conn === 'connecting') return mk('noconn');
+  // A live source that is not delivering: say why, never show a value as current.
+  if (s.live === 'waiting' || s.live === 'unsupported') return mk('idle', NaN, NaN, LIVE_LABELS[s.live]);
   if (!s.lifecycle || s.lifecycle === 'idle' || !s.hasSchema) return mk('idle');
   if (!ch) return mk('missing');
   if (ch.status !== 'available') return mk('unsupported', NaN, NaN, ch.unsupported_reason ? `unsupported: ${ch.unsupported_reason}` : 'unsupported');
@@ -68,6 +81,8 @@ export function valueState(ch: ChannelInfo | undefined, latest: Latest | undefin
   if (latest.q === V_STALE) return mk('stale', latest.v, age);
   if (s.conn === 'stale') return mk('stale', latest.v, age, 'connection stale');
   if (s.frozen) return mk('held', latest.v, age, 'frozen');
+  if (s.live === 'disconnected') return mk('held', latest.v, age, LIVE_LABELS.disconnected);
+  if (s.live === 'paused') return mk('held', latest.v, age, LIVE_LABELS.paused);
   if (s.lifecycle === 'paused') return mk('held', latest.v, age, 'paused');
   if (s.lifecycle === 'ended') return mk('held', latest.v, age, 'ended');
   if (s.lifecycle !== 'playing') return mk('held', latest.v, age, s.lifecycle);

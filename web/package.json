@@ -1,7 +1,7 @@
 {
   "name": "simtel-dashboard",
   "private": true,
-  "version": "0.0.3",
+  "version": "0.0.4",
   "license": "Apache-2.0",
   "type": "module",
   "description": "SPEC-002 dashboard for simtel serve (embedded into the simtel binary)",

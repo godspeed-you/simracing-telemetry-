@@ -46,7 +46,7 @@
   </div>
   <div class="value" aria-live="off">
     {#if main.view.kind === 'unselected'}
-      <span class="prompt">Select a reference</span>
+      <span class="prompt">{app.isLive ? 'No reference comparison for the live source yet' : 'Select a reference'}</span>
     {:else}
       <span class="num tabular" class:muted={main.view.kind !== 'anchored'}>{main.view.main}</span>
     {/if}

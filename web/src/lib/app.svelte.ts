@@ -113,11 +113,12 @@ export class AppCtx {
   }
 
   get canControl(): boolean {
-    return !!this.auth?.control_enabled && this.isOperator && this.tel.conn === 'live' && this.pendingCmd === null;
+    return !this.isLive && !!this.auth?.control_enabled && this.isOperator && this.tel.conn === 'live' && this.pendingCmd === null;
   }
 
   get controlReason(): string {
     if (!this.auth?.control_enabled) return 'Browser control is disabled on this server (start with --browser-control).';
+    if (this.isLive) return 'Live source: there is no playback to control.';
     if (!this.isOperator) return 'View only: pair with the operator code to control playback.';
     if (this.tel.conn !== 'live') return 'Controls are unavailable while disconnected.';
     return '';
@@ -130,7 +131,13 @@ export class AppCtx {
       hasSchema: !!this.tel.schema,
       frozen: this.view.frozen,
       positionNs: this.view.frozen ? this.view.frozenAt : this.tel.positionNs,
+      live: this.tel.srcState?.source?.state,
     };
+  }
+
+  /** The server shows a live simulator source instead of stored replays. */
+  get isLive(): boolean {
+    return this.tel.srcState?.mode === 'live';
   }
 
   async init(): Promise<void> {

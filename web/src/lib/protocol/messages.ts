@@ -75,6 +75,21 @@ export interface SessionDetail extends CatalogItem {
   channels: ChannelInfo[];
 }
 
+/** State of a live source (ADR-0014 §3); replay has none. */
+export type LiveSourceState = 'waiting' | 'live' | 'paused' | 'game_replay' | 'stale' | 'disconnected' | 'unsupported';
+
+export interface LiveSource {
+  kind: string;
+  state: LiveSourceState;
+  detail: string;
+  compat: string | null;
+  abi: string | null;
+  decoder: string | null;
+  /** `off`, `on` or `stopped: <reason>`. */
+  recording: string;
+  synthetic: boolean;
+}
+
 export interface StateMsg {
   type: 'state';
   lifecycle: Lifecycle;
@@ -84,9 +99,11 @@ export interface StateMsg {
   position_ns: number;
   duration_ns: number;
   speed: number;
-  mode: 'replay';
+  mode: 'replay' | 'live';
   synthetic: boolean;
   source_connected: boolean;
+  /** Present only with a live source. */
+  source?: LiveSource | null;
   control: { enabled: boolean; operators: number; viewers: number };
   last_command: { id: string; op: string; result: string } | null;
   error: string | null;
@@ -100,6 +117,8 @@ export interface SchemaMsg {
   channels: ChannelInfo[];
   subscribed: number[];
   unavailable: string[];
+  /** Requested id -> channel index, for ids resolved by canonical role (ADR-0014 §8). */
+  aliases?: Record<string, number>;
 }
 
 export interface SnapshotMsg {

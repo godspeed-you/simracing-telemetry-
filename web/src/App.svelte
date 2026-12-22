@@ -107,6 +107,13 @@
       </div>
     {:else if app.tel.conn === 'disconnected'}
       <div class="banner warn" role="status">Disconnected — reconnecting automatically. History was cleared; values are not current.{#if app.tel.connError === 'too_many_clients'} (server client limit reached){/if}</div>
+    {:else if app.tel.srcState?.source && app.tel.conn === 'live' && ['waiting', 'disconnected', 'unsupported'].includes(app.tel.srcState.source.state)}
+      {@const src = app.tel.srcState.source}
+      <div class="banner {src.state === 'unsupported' ? 'bad' : 'info'}" role="status" data-testid="source-banner">
+        {#if src.state === 'waiting'}Waiting for the simulator: no data yet. Start a session in the game; this page updates by itself.
+        {:else if src.state === 'disconnected'}The simulator is gone. The last values are held and marked; nothing shown is current.
+        {:else}This game version is not supported: {src.detail} Nothing is decoded; raw recording continues if enabled.{/if}
+      </div>
     {:else if app.tel.srcState?.lifecycle === 'idle' && app.tel.conn === 'live'}
       <div class="banner info" role="status">No session loaded. {app.canControl ? 'Pick one under Sessions.' : app.controlReason}</div>
     {/if}

@@ -382,6 +382,12 @@ export class Telemetry {
   private applySchema(m: SchemaMsg): void {
     this.schema = m;
     this.byId = new Map(m.channels.map((c) => [c.id, c]));
+    // Requested ids the server resolved by canonical role: the widget's
+    // configured id finds the channel, which keeps its own id and unit.
+    for (const [id, ix] of Object.entries(m.aliases ?? {})) {
+      const c = m.channels[ix];
+      if (c && !this.byId.has(id)) this.byId.set(id, c);
+    }
     // Fresh schema: rebuild buffers atomically for the subscribed set.
     this.rings = new Map(m.subscribed.map((i) => [i, new Ring()]));
     this.latest = new Map();

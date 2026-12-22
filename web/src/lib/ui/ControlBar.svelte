@@ -36,7 +36,9 @@
 
 <footer class="controlbar" class:open aria-label="Playback and view controls">
   <div class="cb-row">
-    {#if open}
+    {#if app.isLive}
+      <span class="cb-live" data-testid="live-note">Live source{st?.source ? `: ${st.source.state.replace('_', ' ')}` : ''} — no playback controls</span>
+    {:else if open}
       <div class="cb-group" role="group" aria-label="Replay (shared by all viewers)">
         <button class="btn" onclick={playPause} disabled={!can || life === 'loading' || life === 'seeking'} aria-label={life === 'playing' ? 'Pause replay' : 'Play replay'}>{life === 'playing' ? '❚❚ Pause' : '▶ Play'}</button>
         <button class="btn" onclick={() => app.command('stop')} disabled={!can || life === 'ready' || life === 'idle'} aria-label="Stop replay">■<span class="collapse-sm"> Stop</span></button>
@@ -61,7 +63,7 @@
         onchange={commitSeek}
       />
     {/if}
-    <span class="tabular cb-time">{formatDuration(dragging ? seekValue : pos)} / {formatDuration(dur)}</span>
+    <span class="tabular cb-time">{#if app.isLive}{formatDuration(pos)}{:else}{formatDuration(dragging ? seekValue : pos)} / {formatDuration(dur)}{/if}</span>
     {#if hasPlots}
       <div class="cb-group" role="group" aria-label="Local view (this screen only)">
         <button class="btn" aria-pressed={view.frozen} onclick={() => (view.frozen ? view.unfreeze() : view.freeze(tel))} title="Freeze plots locally; the shared replay keeps running">{view.frozen ? 'Live' : 'Freeze'}</button>

@@ -21,6 +21,8 @@
     return { cls: 'ok', text: 'data ok' };
   });
   const lifecycle = $derived(st?.lifecycle ?? 'idle');
+  const src = $derived(st?.source ?? null);
+  const srcLabel = $derived(src ? src.state.replace('_', ' ') : lifecycle);
   const canFs = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen;
   let isFs = $state(false);
   $effect(() => {
@@ -36,11 +38,21 @@
 
 <header class="topbar" aria-label="Status">
   <div class="tb-left">
-    <span class="badge replay" title="Source: stored MoTeC replay (not a live simulator)">REPLAY</span>
-    {#if sess?.synthetic}<span class="badge">synthetic</span>{/if}
+    {#if src}
+      <span class="badge live" data-testid="source-badge" title="Source: live simulator ({src.kind}), read-only. {src.detail}">LIVE</span>
+    {:else}
+      <span class="badge replay" data-testid="source-badge" title="Source: stored replay (not a live simulator)">REPLAY</span>
+    {/if}
+    {#if sess?.synthetic || st?.synthetic}<span class="badge">synthetic</span>{/if}
     <span class="tb-session collapse-sm" title={st?.session_id ?? ''}>{sess ? `${sess.car ?? 'Unknown car'} · ${sess.venue ?? 'Unknown venue'}` : 'No session'}</span>
-    <span class="pill life-{lifecycle}" data-testid="lifecycle">{lifecycle}{st && st.speed !== 1 ? ` ${st.speed}×` : ''}</span>
-    <span class="tb-time tabular" aria-label="Elapsed source time">{formatDuration(pos)}<span class="collapse-xs">&nbsp;/&nbsp;{formatDuration(st?.duration_ns ?? NaN)}</span></span>
+    {#if src}
+      <span class="pill src-{src.state}" data-testid="lifecycle" title={src.detail}>{srcLabel}</span>
+      {#if src.recording !== 'off'}<span class="pill rec-{src.recording === 'on' ? 'on' : 'stopped'} collapse-sm" data-testid="recording" title="Raw recording: {src.recording}">{src.recording === 'on' ? 'REC' : 'REC stopped'}</span>{/if}
+      <span class="tb-time tabular" aria-label="Time since acquisition started">{formatDuration(pos)}</span>
+    {:else}
+      <span class="pill life-{lifecycle}" data-testid="lifecycle">{lifecycle}{st && st.speed !== 1 ? ` ${st.speed}×` : ''}</span>
+      <span class="tb-time tabular" aria-label="Elapsed source time">{formatDuration(pos)}<span class="collapse-xs">&nbsp;/&nbsp;{formatDuration(st?.duration_ns ?? NaN)}</span></span>
+    {/if}
   </div>
   <div class="tb-mid" role="status" aria-live="polite">
     <span class="pill conn-{tel.conn}" data-testid="conn">{connLabel}</span>

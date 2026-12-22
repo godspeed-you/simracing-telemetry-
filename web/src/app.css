@@ -222,6 +222,25 @@ input[type='range'] {
   text-transform: none;
   letter-spacing: 0.04em;
 }
+.badge.live {
+  color: #06130b;
+  background: #5fd38d;
+  border-color: #5fd38d;
+  font-weight: 700;
+  text-transform: none;
+  letter-spacing: 0.04em;
+}
+.pill.src-live { border-color: #5fd38d; color: #5fd38d; }
+.pill.src-waiting,
+.pill.src-stale,
+.pill.src-paused,
+.pill.src-game_replay { border-color: #d8c26a; color: #d8c26a; }
+.pill.src-disconnected,
+.pill.src-unsupported { border-color: #e06c6c; color: #e06c6c; }
+.pill.rec-on { border-color: #e06c6c; color: #e06c6c; font-weight: 700; }
+.pill.rec-stopped { border-color: #d8c26a; color: #d8c26a; }
+.cb-live { color: var(--muted); font-size: 12px; }
+
 .badge.state-stale,
 .badge.state-held {
   color: var(--warn);

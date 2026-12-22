@@ -17,9 +17,16 @@
     const id = cfgStr(inst.config, 'rpm');
     return id ? read(app, id, '', 0) : null;
   });
-  // Canonical R/N/forward labels need a verified mapping; none exists yet
-  // (mapping table builtin-0), so the raw source value is shown.
-  const verified = $derived(!!g.ch?.mapping_verified && g.ch?.canonical_id === 'drivetrain.gear');
+  // Canonical gear (reverse -1, neutral 0, forward 1+) is shown as R/N/1..
+  // only for a channel that maps to `gearbox.gear`; an unverified mapping
+  // keeps its caveat. Other channels show the raw source value.
+  const canonical = $derived(g.ch?.canonical_id === 'gearbox.gear');
+  const verified = $derived(canonical && !!g.ch?.mapping_verified);
+  const shown = $derived(
+    canonical && g.text !== '—' && Number.isFinite(g.display)
+      ? g.display === -1 ? 'R' : g.display === 0 ? 'N' : g.text
+      : g.text,
+  );
 </script>
 
 <div class="gear kind-{g.state.kind}" role="group" aria-label="Gear">
@@ -27,9 +34,10 @@
     <span class="label">Gear</span>
     <StateBadge state={g.state} />
   </div>
-  <div class="value"><span class="num tabular">{g.text}</span></div>
+  <div class="value"><span class="num tabular">{shown}</span></div>
   <div class="meta">
-    {#if !verified && g.ch}<span class="caveat-long">raw value · R/N mapping unverified</span><span class="caveat-short" title="raw value · R/N mapping unverified" aria-label="raw value, R/N mapping unverified">raw · R/N unverified</span>{/if}
+    {#if canonical && !verified}<span class="caveat-long">gear mapping unverified</span><span class="caveat-short" title="gear mapping unverified" aria-label="gear mapping unverified">unverified</span>
+    {:else if !canonical && g.ch}<span class="caveat-long">raw value · R/N mapping unverified</span><span class="caveat-short" title="raw value · R/N mapping unverified" aria-label="raw value, R/N mapping unverified">raw · R/N unverified</span>{/if}
     {#if rpm}<span class="sub tabular">{rpm.text} {rpm.unit.label}</span>{/if}
   </div>
 </div>
