@@ -486,6 +486,64 @@ fn stale_disconnect_reconnect_and_identity_change() {
     assert!(ev.iter().any(|e| matches!(e, Event::Session { epoch: 3, reason: StartReason::IdentityChanged, identity, .. } if identity.track == "synthetic_oval")));
 }
 
+#[test]
+fn a_session_does_not_depend_on_the_car_model_text() {
+    use telemetry_acevo::decode::CAR_WAIT_NS;
+    let mut g = SynthGame::new(SynthConfig::default());
+    g.advance_to(10 * MS);
+    // the car model field is unreadable (not printable text)
+    let mut gfx = g.graphics().to_vec();
+    gfx[3086..3119].fill(0xff);
+    let mut d = Decoder::new(DecodeOptions::default());
+    let mut ev = Vec::new();
+    let feed_bad = |d: &mut Decoder, g: &SynthGame, gfx: &[u8], t: u64, ev: &mut Vec<Event>| {
+        let b = |bytes| Obs::Bytes {
+            bytes,
+            consistent: true,
+        };
+        d.observe(RegionId::Static, t, b(g.statics()), ev);
+        d.observe(RegionId::Graphics, t, b(gfx), ev);
+        d.observe(RegionId::Physics, t, b(g.physics()), ev);
+    };
+    feed_bad(&mut d, &g, &gfx, 10 * MS, &mut ev);
+    // not started yet: the text may still appear
+    assert!(samples(&ev).is_empty());
+    assert_eq!(d.state().0, LiveState::Waiting);
+    g.advance_to(1000 * MS);
+    feed_bad(&mut d, &g, &gfx, 1000 * MS, &mut ev);
+    assert!(samples(&ev).is_empty());
+    // after the wait the session starts with an unknown car
+    let t = 10 * MS + CAR_WAIT_NS;
+    g.advance_to(t);
+    feed_bad(&mut d, &g, &gfx, t, &mut ev);
+    let car = ev.iter().find_map(|e| match e {
+        Event::Session { identity, .. } => Some(identity.car.clone()),
+        _ => None,
+    });
+    assert_eq!(car.as_deref(), Some(""));
+    assert!(!samples(&ev).is_empty());
+    assert_eq!(d.state().0, LiveState::Live);
+    // the text appears later: one new epoch with the car, none when it
+    // disappears again
+    ev.clear();
+    g.advance_to(t + 50 * MS);
+    feed(&mut d, &g, t + 50 * MS, &mut ev);
+    assert!(ev.iter().any(|e| matches!(e, Event::Session { reason: StartReason::IdentityChanged, identity, .. } if identity.car == "SYNTHETIC GT3")));
+    ev.clear();
+    g.advance_to(t + 100 * MS);
+    feed_bad(&mut d, &g, &gfx, t + 100 * MS, &mut ev);
+    assert!(!ev.iter().any(|e| matches!(e, Event::Session { .. })));
+    assert!(!samples(&ev).is_empty());
+    // an all-zero graphics region still means "no session"
+    let mut d = Decoder::new(DecodeOptions::default());
+    let mut ev = Vec::new();
+    let zero = vec![0u8; GRAPHICS_SIZE];
+    feed_bad(&mut d, &g, &zero, 0, &mut ev);
+    feed_bad(&mut d, &g, &zero, 3 * CAR_WAIT_NS, &mut ev);
+    assert!(samples(&ev).is_empty());
+    assert_eq!(d.state().0, LiveState::Waiting);
+}
+
 // --------------------------------------------------- synthetic "machine"
 
 /// The simulated PC: the game (when running) writes into three regions.

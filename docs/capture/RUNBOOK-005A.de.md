@@ -57,7 +57,7 @@ Erwartet, der Reihe nach:
 | R, N, 1. Gang einlegen | | Gang zeigt `R`, `N`, `1` (mit Hinweis „unverified") |
 | Pause (Esc) | `stale` nach ca. 0,5 s | Werte bleiben stehen und sind als nicht aktuell markiert |
 | Weiterfahren | `live` | Werte laufen wieder |
-| Spiel beenden | `disconnected` nach ca. 2 s | Hinweis „The simulator is gone", letzte Werte „game disconnected" |
+| Spiel beenden | `disconnected` nach ca. 2 s | Hinweis „The simulator is gone", letzte Werte „game disconnected". Läuft ein weiteres Telemetrie-Tool (z. B. SimHub, CrewChief), bleibt die Anzeige stattdessen auf `stale` – das ist kein Fehler, bitte notieren, welche Tools liefen |
 | Spiel neu starten, wieder ins Cockpit | `live` | läuft ohne Neustart des Servers weiter |
 
 Die Karte (Track Map) bleibt absichtlich „unavailable"; Rundenzeiten, Delta und

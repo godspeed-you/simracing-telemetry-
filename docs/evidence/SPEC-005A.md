@@ -107,7 +107,7 @@ fields only).
 | Suite | Tests | Covers |
 |---|---|---|
 | `telemetry-acevo` unit | 6 | ledger well-formedness (alignment, no overlaps, personal fields never decodable), synthetic producer determinism, script parsing, region contract |
-| `telemetry-acevo/tests/native.rs` | 17 | literal-offset decoding; personal markers never leave the decoder; unsupported interface, untested build, malformed and empty static region; truncated, zero-filled, inconsistent, NaN and out-of-range observations with a valid zero kept; duplicates, skipped updates, 32-bit wrap, reset; stale, gap on resume, disconnect, reconnect, identity change; acquisition waiting, connect, overrun, torn copies, exit detection through stale reopen, reconnect; version 2 roundtrip, dedup == unchecked after decoding, report rates; truncation, corruption, missing End, unknown version, bounded sizes, sample limit; stalled disk never blocks acquisition and every lost observation is in a gap frame; bounded close on a dead disk; limits and write errors; version 1 files of the v0.0.3 recorder; **live decoding equals raw replay of its own recording sample for sample**; slow consumer; real-time synthetic game (on Windows through real named mappings) |
+| `telemetry-acevo/tests/native.rs` | 18 | literal-offset decoding; a session that starts without a readable car model text; personal markers never leave the decoder; unsupported interface, untested build, malformed and empty static region; truncated, zero-filled, inconsistent, NaN and out-of-range observations with a valid zero kept; duplicates, skipped updates, 32-bit wrap, reset; stale, gap on resume, disconnect, reconnect, identity change; acquisition waiting, connect, overrun, torn copies, exit detection through stale reopen, reconnect; version 2 roundtrip, dedup == unchecked after decoding, report rates; truncation, corruption, missing End, unknown version, bounded sizes, sample limit; stalled disk never blocks acquisition and every lost observation is in a gap frame; bounded close on a dead disk; limits and write errors; version 1 files of the v0.0.3 recorder; **live decoding equals raw replay of its own recording sample for sample**; slow consumer; real-time synthetic game (on Windows through real named mappings) |
 | `telemetry-acevo/tests/recorder.rs` | 5 | the version 1 discovery recorder (unchanged) |
 | `telemetry-server/tests/live.rs` | 5 | lifecycle, epochs, aliases, snapshots; command rejection, capabilities; unsupported and dead sources; stalled client isolation; native adapter end to end with recording, exit, restart, bounded shutdown, no personal data in client-visible output |
 | `telemetry-server` unit | +1 | alias table against the canonical catalog |
@@ -192,7 +192,7 @@ Consistent with the SPEC-002/003B measurements.
 |---|---|
 | `cargo fmt --all --check` | 0 |
 | `cargo clippy -j4 --workspace --all-targets --locked -- -D warnings` | 0 |
-| `cargo test -j4 --workspace --locked` | 286 passed, 0 failed, 3 ignored (v0.0.3: 257) |
+| `cargo test -j4 --workspace --locked` | 286 passed, 0 failed, 3 ignored (v0.0.3: 257); 287 with the test added after the first CI run (§10) |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` | 0 |
 | `cargo deny check` | advisories, bans, licenses, sources ok |
 | adapter type-check for a Windows target (clippy, warnings denied) | 0 |
@@ -290,10 +290,19 @@ output, capture hash, private path, player name or real screenshot is
 tracked; no file larger than 512 KiB was added; the only tracked data
 files are the existing synthetic fixtures.
 
+After that run three things were committed: a research export
+(`raw-decode --dump-fields`), this documentation, and one decoder
+hardening found while reviewing rig risks that the synthetic game cannot
+show: a session start no longer depends on the car model text of the
+graphics region being readable (it is waited for 2 s, then the session
+starts with an unknown car; test
+`a_session_does_not_depend_on_the_car_model_text`). CI run 51077307796
+on `b36f19f` (the research export and documentation, before the
+hardening) also passed all 8 jobs on the first attempt.
+
 The candidate handed to the owner is the artifact of the CI run on the
-branch head that contains this section (one small research option and
-this documentation were committed after `2c30799`); its run and hashes
-are given with the handoff and recorded here with the next change. It is
+branch head that contains this section; its run and hashes are given
+with the handoff and recorded here with the next change. It is
 a test binary, not a release: no tag, no GitHub release.
 
 ## 11. Known defects and limitations
@@ -311,6 +320,8 @@ a test binary, not a release: no tag, no GitHub release.
 * Windows resource use, gaming impact, tablet and WLAN are unmeasured.
 * Process identity of the game is not checked beyond the content of the
   static region.
+* When another program keeps the mappings open, a game exit is shown as
+  `stale`, not `disconnected` (`docs/NATIVE-SOURCE.md` §3).
 
 ## 12. What is needed from the owner
 

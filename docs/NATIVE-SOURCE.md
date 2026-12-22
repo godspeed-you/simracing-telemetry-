@@ -60,6 +60,16 @@ comparison are `unavailable` for the live source in this version.
   for 2 s is closed and reopened every 2 s; if the name is gone the region
   is reported unavailable. The static region therefore is reopened
   routinely; that is silent while it succeeds.
+* **Other readers.** If another program holds the same mappings open
+  (a second `simtel`, or another telemetry tool), they do not disappear
+  when the game exits. The source then stays `stale` instead of becoming
+  `disconnected`, and continues when a new game instance writes into the
+  same mappings. Both states mean the same for the dashboard: nothing
+  shown is current.
+* A session starts when the static, graphics and physics regions carry
+  session data. The car model text of the graphics region is waited for
+  up to 2 s; if it never becomes readable the session starts with an
+  unknown car (a later readable text starts one new epoch).
 * A new **epoch** (fresh schema and snapshot, all buffers of the old epoch
   discarded) starts when the source becomes live after `waiting` or
   `disconnected`, when the producer's counter restarts, and when car,

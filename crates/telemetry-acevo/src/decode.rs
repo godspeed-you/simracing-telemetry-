@@ -20,6 +20,10 @@ use telemetry_core::units::{Affine, Unit, UnitResolution, resolve_source_unit};
 pub const DECODER_VERSION: &str = "acevo-decoder-1";
 /// No new physics observation for this long while readable: stale.
 pub const STALE_NS: u64 = 500_000_000;
+/// How long a session start waits for a readable car model text. After
+/// that the session starts with an unknown car: a session must not depend
+/// on one text field of the graphics region.
+pub const CAR_WAIT_NS: u64 = 2_000_000_000;
 
 /// Unit of a decoded channel.
 #[derive(Clone, Copy, Debug)]
@@ -460,6 +464,8 @@ pub struct Decoder {
     last_counter: Option<i32>,
     last_new_ns: Option<u64>,
     last_sample_t: Option<i64>,
+    /// Since when everything but the car model text has been ready.
+    car_wait_from: Option<u64>,
     state: LiveState,
     detail: String,
     ever_seen: bool,
@@ -499,6 +505,7 @@ impl Decoder {
             last_counter: None,
             last_new_ns: None,
             last_sample_t: None,
+            car_wait_from: None,
             state: LiveState::Waiting,
             detail: "no region observed yet".into(),
             ever_seen: false,
@@ -713,7 +720,7 @@ impl Decoder {
                     }
                     // Session transitions come first, so the observation
                     // that opens a session is already part of it.
-                    if self.session(t, out)
+                    if self.session(mono_ns, t, out)
                         && let Some(reset) = fresh
                     {
                         if reset {
@@ -745,15 +752,12 @@ impl Decoder {
             .and_then(|p| p.field("graphics.car_model"))
             .filter(|f| f.confidence.decodable())
             .and_then(|f| read_text(bytes, f));
-        match car {
-            Some(c) => {
-                self.identity.synthetic = c.starts_with("SYNTHETIC");
-                self.identity.car = c;
-                self.have[r] = true;
-            }
-            // No car model yet: the session is not loaded.
-            None => self.have[r] = false,
-        }
+        // An all-zero graphics region means "no session"; an unreadable
+        // car model text alone does not (the car is then unknown).
+        self.have[r] = !all_zero(&bytes[..ext]);
+        let c = car.unwrap_or_default();
+        self.identity.synthetic = c.starts_with("SYNTHETIC");
+        self.identity.car = c;
     }
 
     /// Validate a physics observation and follow its counter. Returns
@@ -882,18 +886,42 @@ impl Decoder {
 
     /// Session transitions after an observation. Returns whether a
     /// session is open.
-    fn session(&mut self, t: i64, out: &mut Vec<Event>) -> bool {
+    fn session(&mut self, mono_ns: u64, t: i64, out: &mut Vec<Event>) -> bool {
         if self.refusal().is_some() {
             self.close(t, out);
+            self.car_wait_from = None;
             return false;
         }
         let ready = self.decodable() && self.have.iter().all(|h| *h);
-        match (&self.open, ready) {
-            (None, true) => self.start(t, StartReason::Connected, out),
-            (Some(id), true) if *id != self.identity => {
-                self.start(t, StartReason::IdentityChanged, out)
+        if !ready {
+            self.car_wait_from = None;
+            return self.open.is_some();
+        }
+        match &self.open {
+            None => {
+                // Give the car model text a moment to appear, then start
+                // without it rather than never.
+                let since = *self.car_wait_from.get_or_insert(mono_ns);
+                if !self.identity.car.is_empty() || mono_ns.saturating_sub(since) >= CAR_WAIT_NS {
+                    self.start(t, StartReason::Connected, out);
+                }
             }
-            _ => {}
+            Some(id) if *id != self.identity => {
+                // A car text that only disappears is not a new session.
+                let lost_car_only = self.identity.car.is_empty()
+                    && NativeIdentity {
+                        car: String::new(),
+                        synthetic: false,
+                        ..id.clone()
+                    } == NativeIdentity {
+                        synthetic: false,
+                        ..self.identity.clone()
+                    };
+                if !lost_car_only {
+                    self.start(t, StartReason::IdentityChanged, out);
+                }
+            }
+            Some(_) => {}
         }
         self.open.is_some()
     }
