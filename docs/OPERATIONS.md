@@ -5,6 +5,8 @@
 - Telemetry is imported with the CLI (`simtel import`), never from the browser.
 - The server needs no Internet access, account, Node or Python. The UI is embedded in the executable.
 
+Platform requirements of the published binaries: Windows 10 or later, x86-64, with the Microsoft Visual C++ 2015-2022 runtime present (`VCRUNTIME140.dll`; the binary links the MSVC runtime dynamically, and the runtime is normally already installed on a gaming PC), or Linux x86-64 with **glibc 2.35 or newer** (v0.0.3; for example Ubuntu 22.04 or later. v0.0.2 needed glibc 2.34). The requirement comes from the CI build host and is checked with `objdump -T simtel | grep GLIBC_`; build from source on older systems.
+
 Background: protocol in `docs/PROTOCOL-002.md`, security design in `docs/adr/0004-server-dashboard.md`, widgets and layouts in `docs/WIDGETS-002.md`.
 
 ## 1. Local use (default)

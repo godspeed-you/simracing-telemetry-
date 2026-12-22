@@ -15,6 +15,11 @@ Everything is replay-only: native Assetto Corsa EVO integration is **not**
 verified (SPEC-005), and no timing or track position is verified against
 an independent source. See `STATE.md` and `ARCHITECTURE.md`.
 
+The published Linux binary of v0.0.3 needs glibc 2.35 or newer (see
+`docs/OPERATIONS.md`). Work in progress on `spec-005/native-acquisition`:
+SPEC-005A, native AC EVO acquisition for v0.0.4
+(`docs/specifications/SPEC-005A.md`); not released, not validated.
+
 ## Build and try (synthetic data)
 
 ```sh

@@ -1,0 +1,21 @@
+{
+  "schema_label": "acevo-discovery-unverified-v1",
+  "game_build": null,
+  "regions": [
+    {
+      "id": "physics",
+      "mapping_name": "Local\\acevo_pmf_physics",
+      "max_bytes": 1048576
+    },
+    {
+      "id": "graphics",
+      "mapping_name": "Local\\acevo_pmf_graphics",
+      "max_bytes": 1048576
+    },
+    {
+      "id": "static",
+      "mapping_name": "Local\\acevo_pmf_static",
+      "max_bytes": 1048576
+    }
+  ]
+}

@@ -977,7 +977,7 @@ load). All three are recorded with the other failed intermediate runs.
 | web check / lint / vitest / build | 0 / 0 / 93 passed / 0 |
 | Playwright Chromium (debug build) | 88 passed, 1 skipped (private spec) |
 | private real-data spec (release build, copy of the r05 store, deleted afterwards) | 1 passed |
-| WebKit smoke | BLOCKED locally (the host lacks `libavif.so.16`; no system packages installed); passed in CI |
+| WebKit smoke | 1 passed locally (with the user-extracted libraries of §12 preloaded, as in the earlier local run); passed in CI. *Corrected 2026-12-22: this line originally read "BLOCKED locally (the host lacks `libavif.so.16`)". That was wrong: the smoke only needs the documented private library setup (`LD_PRELOAD` of libavif, libgav1 and libyuv; `LD_LIBRARY_PATH` alone is not enough), and it passed on `main` = `f23594a` after publication and again on 2026-12-22 on the same code (`npx playwright test --project=webkit-smoke`: 1 passed).* |
 | `scripts/smoke-release.sh target/release/simtel 0.0.3` | PASS: trace `510476702e36413b…` (unchanged since SPEC-001), protocols 1 and 2, embedded UI, API, Host check |
 
 ### 13.4 CI on the final code

@@ -1,5 +1,5 @@
 # SPEC-004 — Dynamics & Coaching (v0.0.4)
-Status: planned; depends on SPEC-003. Observational indicators only until native/A-B validation.
+Status: planned, not authorized; depends on SPEC-003. Rescheduled 2026-12-22 behind native validation (SPEC-005A/B/C); it is no longer the v0.0.4 milestone and will be split into SPEC-004A (driver analysis and coaching) and SPEC-004B (vehicle dynamics, balance and setup recommendations). Content unchanged. Observational indicators only until native/A-B validation.
 
 Research constraints from SPEC-003A are normative for the next revision of this specification: `docs/design/SPEC-004-RESEARCH-ADDENDUM.md` (not an authorization to implement SPEC-004).
 
