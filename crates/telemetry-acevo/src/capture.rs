@@ -34,8 +34,11 @@ impl CaptureMode {
     }
 }
 
-/// Longest [`Recorder::close`] waits for the writer.
+/// Longest [`Recorder::close`] waits for a writer that makes no progress.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Longest [`Recorder::close`] waits in total for a writer that is still
+/// draining its queue.
+pub const CLOSE_HARD_LIMIT: Duration = Duration::from_secs(30);
 
 /// Free bytes of the target file system, if known.
 pub type FreeSpace = Box<dyn Fn() -> Option<u64> + Send>;
@@ -287,24 +290,40 @@ impl Recorder {
         });
     }
 
-    /// Stop the writer and wait for it, at most [`CLOSE_TIMEOUT`].
+    /// Stop the writer and wait for it while it makes progress
+    /// ([`CLOSE_TIMEOUT`] without progress, [`CLOSE_HARD_LIMIT`] in total).
     pub fn close(mut self) -> RecordSummary {
         self.shutdown("stopped", 0);
         self.summary()
     }
 
-    /// End the recording. Bounded: a writer that is stuck in a stalled
-    /// disk call is given [`CLOSE_TIMEOUT`] and then left behind (its
-    /// thread ends when the call returns); the status says so.
+    /// End the recording. Bounded by progress: a writer that is still
+    /// writing is waited for (at most [`CLOSE_HARD_LIMIT`]); a writer that
+    /// made no progress for [`CLOSE_TIMEOUT`] is stuck in a stalled disk
+    /// call and is left behind (its thread ends when the call returns).
+    /// The status says which.
     fn shutdown(&mut self, reason: &str, mono_ns: u64) {
-        let deadline = std::time::Instant::now() + CLOSE_TIMEOUT;
+        let start = std::time::Instant::now();
+        let mut seen = self.shared.frames.load(Ordering::Relaxed);
+        let mut last_progress = start;
+        // `true` while waiting may go on
+        let mut alive = |shared: &RecordShared| {
+            let now = std::time::Instant::now();
+            let f = shared.frames.load(Ordering::Relaxed);
+            if f != seen {
+                seen = f;
+                last_progress = now;
+            }
+            now.duration_since(last_progress) < CLOSE_TIMEOUT
+                && now.duration_since(start) < CLOSE_HARD_LIMIT
+        };
         if let Some(tx) = self.tx.take() {
             let mut msg = Msg::End(reason.to_string(), mono_ns);
             loop {
                 match tx.try_send(msg) {
                     Ok(()) | Err(TrySendError::Disconnected(_)) => break,
                     Err(TrySendError::Full(m)) => {
-                        if std::time::Instant::now() >= deadline {
+                        if !alive(&self.shared) {
                             break;
                         }
                         msg = m;
@@ -315,7 +334,7 @@ impl Recorder {
             // Dropping the sender ends a writer that drains the queue later.
         }
         if let Some(j) = self.join.take() {
-            while !self.shared.is_stopped() && std::time::Instant::now() < deadline {
+            while !self.shared.is_stopped() && alive(&self.shared) {
                 std::thread::sleep(Duration::from_millis(1));
             }
             if self.shared.is_stopped() {

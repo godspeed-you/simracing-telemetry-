@@ -17,7 +17,7 @@ use telemetry_core::units::{Affine, Unit, UnitResolution, resolve_source_unit};
 
 /// Decoder version, stored with every decoded session. Bump on any change
 /// of the channel table or the observation policy.
-pub const DECODER_VERSION: &str = "acevo-decoder-1";
+pub const DECODER_VERSION: &str = "acevo-decoder-2";
 /// No new physics observation for this long while readable: stale.
 pub const STALE_NS: u64 = 500_000_000;
 /// How long a session start waits for a readable car model text. After
@@ -81,7 +81,11 @@ const fn ch(
 use Scope::{Vehicle, WheelFl, WheelFr, WheelRl, WheelRr};
 use UnitDef::{Custom, Raw, Table};
 
-/// Channel table of `acevo-decoder-1`. A channel is produced only while
+const RATIO: UnitDef = Custom("ratio", Unit::Ratio, 1.0);
+const FLAG: UnitDef = Custom("bool", Unit::Boolean, 1.0);
+const PEDAL: (f64, f64) = (-0.001, 1.001);
+
+/// Channel table of `acevo-decoder-2`. A channel is produced only while
 /// its field's confidence class allows decoding (ADR-0012 §3).
 static CHANNELS: &[ChannelDef] = &[
     ch(
@@ -122,20 +126,20 @@ static CHANNELS: &[ChannelDef] = &[
         "Throttle",
         "physics.throttle",
         0,
-        Custom("ratio", Unit::Ratio, 1.0),
+        RATIO,
         Some("input.throttle"),
         Vehicle,
-        (-0.001, 1.001),
+        PEDAL,
     ),
     ch(
         "acevo.brake",
         "Brake",
         "physics.brake",
         0,
-        Custom("ratio", Unit::Ratio, 1.0),
+        RATIO,
         Some("input.brake"),
         Vehicle,
-        (-0.001, 1.001),
+        PEDAL,
     ),
     ch(
         "acevo.steer_input",
@@ -150,7 +154,7 @@ static CHANNELS: &[ChannelDef] = &[
     ch(
         "acevo.g_lat",
         "Lateral acceleration",
-        "physics.acc_g",
+        "physics.acc_lat",
         0,
         Table("G"),
         Some("accel.lateral"),
@@ -160,8 +164,8 @@ static CHANNELS: &[ChannelDef] = &[
     ch(
         "acevo.g_vert",
         "Vertical acceleration",
-        "physics.acc_g",
-        1,
+        "physics.acc_vert",
+        0,
         Table("G"),
         Some("accel.vertical"),
         Vehicle,
@@ -170,8 +174,8 @@ static CHANNELS: &[ChannelDef] = &[
     ch(
         "acevo.g_lon",
         "Longitudinal acceleration",
-        "physics.acc_g",
-        2,
+        "physics.acc_lon",
+        0,
         Table("G"),
         Some("accel.longitudinal"),
         Vehicle,
@@ -185,7 +189,7 @@ static CHANNELS: &[ChannelDef] = &[
         Table("psi"),
         Some("wheel.fl.pressure"),
         WheelFl,
-        (0.0, 200.0),
+        (1.0, 200.0),
     ),
     ch(
         "acevo.tyre_pressure_fr",
@@ -195,7 +199,7 @@ static CHANNELS: &[ChannelDef] = &[
         Table("psi"),
         Some("wheel.fr.pressure"),
         WheelFr,
-        (0.0, 200.0),
+        (1.0, 200.0),
     ),
     ch(
         "acevo.tyre_pressure_rl",
@@ -205,7 +209,7 @@ static CHANNELS: &[ChannelDef] = &[
         Table("psi"),
         Some("wheel.rl.pressure"),
         WheelRl,
-        (0.0, 200.0),
+        (1.0, 200.0),
     ),
     ch(
         "acevo.tyre_pressure_rr",
@@ -215,7 +219,7 @@ static CHANNELS: &[ChannelDef] = &[
         Table("psi"),
         Some("wheel.rr.pressure"),
         WheelRr,
-        (0.0, 200.0),
+        (1.0, 200.0),
     ),
     ch(
         "acevo.susp_travel_fl",
@@ -257,15 +261,127 @@ static CHANNELS: &[ChannelDef] = &[
         WheelRr,
         (-2.0, 2.0),
     ),
+    // From the electronics block of the graphics region: the physics copy
+    // ramps through zero at respawns, this one does not.
     ch(
         "acevo.brake_bias",
         "Brake bias (front)",
-        "physics.brake_bias",
+        "graphics.electronics_brake_bias",
         0,
-        Custom("ratio", Unit::Ratio, 1.0),
+        RATIO,
         Some("setup.brake_bias"),
         Vehicle,
         (0.01, 0.99),
+    ),
+    ch(
+        "acevo.fuel",
+        "Fuel",
+        "physics.fuel",
+        0,
+        Table("L"),
+        Some("fuel.remaining"),
+        Vehicle,
+        (0.0, 1000.0),
+    ),
+    ch(
+        "acevo.tc_active",
+        "TC intervening",
+        "physics.tc_active",
+        0,
+        FLAG,
+        Some("assist.tc_active"),
+        Vehicle,
+        PEDAL,
+    ),
+    ch(
+        "acevo.abs_active",
+        "ABS intervening",
+        "physics.abs_active",
+        0,
+        FLAG,
+        Some("assist.abs_active"),
+        Vehicle,
+        PEDAL,
+    ),
+    ch(
+        "acevo.slip_ratio_fl",
+        "Slip ratio FL",
+        "physics.slip_ratio",
+        0,
+        RATIO,
+        Some("wheel.fl.slip_ratio"),
+        WheelFl,
+        (-100.0, 100.0),
+    ),
+    ch(
+        "acevo.slip_ratio_fr",
+        "Slip ratio FR",
+        "physics.slip_ratio",
+        1,
+        RATIO,
+        Some("wheel.fr.slip_ratio"),
+        WheelFr,
+        (-100.0, 100.0),
+    ),
+    ch(
+        "acevo.slip_ratio_rl",
+        "Slip ratio RL",
+        "physics.slip_ratio",
+        2,
+        RATIO,
+        Some("wheel.rl.slip_ratio"),
+        WheelRl,
+        (-100.0, 100.0),
+    ),
+    ch(
+        "acevo.slip_ratio_rr",
+        "Slip ratio RR",
+        "physics.slip_ratio",
+        3,
+        RATIO,
+        Some("wheel.rr.slip_ratio"),
+        WheelRr,
+        (-100.0, 100.0),
+    ),
+    ch(
+        "acevo.tyre_air_temp_fl",
+        "Tyre air temperature FL",
+        "physics.tyre_air_temp",
+        0,
+        Table("°C"),
+        None,
+        WheelFl,
+        (-50.0, 300.0),
+    ),
+    ch(
+        "acevo.tyre_air_temp_fr",
+        "Tyre air temperature FR",
+        "physics.tyre_air_temp",
+        1,
+        Table("°C"),
+        None,
+        WheelFr,
+        (-50.0, 300.0),
+    ),
+    ch(
+        "acevo.tyre_air_temp_rl",
+        "Tyre air temperature RL",
+        "physics.tyre_air_temp",
+        2,
+        Table("°C"),
+        None,
+        WheelRl,
+        (-50.0, 300.0),
+    ),
+    ch(
+        "acevo.tyre_air_temp_rr",
+        "Tyre air temperature RR",
+        "physics.tyre_air_temp",
+        3,
+        Table("°C"),
+        None,
+        WheelRr,
+        (-50.0, 300.0),
     ),
 ];
 
@@ -390,7 +506,7 @@ pub struct DecodeStats {
     pub zero_filled: u64,
     /// Producer updates not observed (counter advanced by more than one).
     pub skipped_updates: u64,
-    /// Bytes changed while the counter stayed the same.
+    /// Bytes changed while the counter stayed the same (not decoded).
     pub same_counter_changed: u64,
     pub producer_resets: u64,
     pub sessions: u64,
@@ -715,7 +831,12 @@ impl Decoder {
                             }
                             self.have[r] = self.profile.is_some();
                         }
-                        RegionId::Graphics => self.graphics(bytes, duplicate),
+                        RegionId::Graphics => {
+                            self.graphics(bytes, duplicate);
+                            if !duplicate && self.have[r] {
+                                fresh = Some(false);
+                            }
+                        }
                         RegionId::Physics => fresh = self.physics(bytes, duplicate, mono_ns),
                     }
                     // Session transitions come first, so the observation
@@ -726,7 +847,7 @@ impl Decoder {
                         if reset {
                             self.start(t, StartReason::ProducerReset, out);
                         }
-                        self.emit_samples(bytes, t, out);
+                        self.emit_samples(region, bytes, t, out);
                     }
                 }
                 self.live_state(mono_ns, t, out);
@@ -793,7 +914,11 @@ impl Decoder {
             // Wrapping difference: a wrap of the 32-bit counter is +1.
             let d = c.wrapping_sub(prev);
             if d == 0 {
+                // Bytes changed while the producer did not step: observed
+                // only around respawns (zero or ramping values). Not a
+                // producer update: counted, never decoded.
                 self.stats.same_counter_changed += 1;
+                return None;
             } else if d > 1 {
                 self.stats.skipped_updates += (d - 1) as u64;
             } else if d < 0 {
@@ -806,8 +931,12 @@ impl Decoder {
         Some(reset)
     }
 
-    fn emit_samples(&mut self, bytes: &[u8], t: i64, out: &mut Vec<Event>) {
-        if self.state == LiveState::Stale
+    /// Samples of the channels of `region` from one new observation of
+    /// it, with that observation's capture time.
+    fn emit_samples(&mut self, region: RegionId, bytes: &[u8], t: i64, out: &mut Vec<Event>) {
+        let physics = region == RegionId::Physics;
+        if physics
+            && self.state == LiveState::Stale
             && let Some(from) = self.last_sample_t
         {
             out.push(Event::Gap {
@@ -818,6 +947,9 @@ impl Decoder {
         }
         let mut v = Vec::with_capacity(self.chans.len());
         for (i, c) in self.chans.iter().enumerate() {
+            if c.field.region != region {
+                continue;
+            }
             let raw = read_num(bytes, c.offset, c.field.repr);
             let (value, validity) = match raw {
                 Some(x) if x.is_finite() && x >= c.def.range.0 && x <= c.def.range.1 => {
@@ -839,8 +971,13 @@ impl Decoder {
             });
             self.seq += 1;
         }
+        if v.is_empty() {
+            return;
+        }
         self.stats.samples += v.len() as u64;
-        self.last_sample_t = Some(t);
+        if physics {
+            self.last_sample_t = Some(t);
+        }
         out.push(Event::Samples(v));
     }
 

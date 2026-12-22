@@ -69,6 +69,13 @@ fn samples(ev: &[Event]) -> Vec<Sample> {
         .collect()
 }
 
+fn ds_ix(d: &Decoder, id: &str) -> u32 {
+    d.descriptors()
+        .iter()
+        .position(|c| c.id == id)
+        .unwrap_or_else(|| panic!("{id}")) as u32
+}
+
 fn value(d: &Decoder, s: &[Sample], id: &str) -> (f64, SampleValidity) {
     let ix = d
         .descriptors()
@@ -114,7 +121,7 @@ fn decodes_core_channels_at_the_literal_offsets() {
     let s = samples(&ev);
     let tr = g.truth();
     // literal offsets of the fixture: speed f32@28, rpm i32@20, gear i32@16
-    let p = g.physics();
+    let p = g.physics().to_vec();
     let f = |o: usize| f64::from(f32::from_le_bytes(p[o..o + 4].try_into().unwrap()));
     let i = |o: usize| f64::from(i32::from_le_bytes(p[o..o + 4].try_into().unwrap()));
     assert_eq!(value(&d, &s, "acevo.speed"), (f(28), SampleValidity::Valid));
@@ -126,11 +133,28 @@ fn decodes_core_channels_at_the_literal_offsets() {
     assert_eq!(value(&d, &s, "acevo.brake").0, f(8));
     assert_eq!(value(&d, &s, "acevo.steer_input").0, f(24));
     assert_eq!(value(&d, &s, "acevo.g_lat").0, f(44));
-    assert_eq!(value(&d, &s, "acevo.g_vert").0, f(48));
     assert_eq!(value(&d, &s, "acevo.g_lon").0, f(52));
     assert_eq!(value(&d, &s, "acevo.tyre_pressure_rl").0, f(88 + 8));
     assert_eq!(value(&d, &s, "acevo.susp_travel_fr").0, f(184 + 4));
-    assert_eq!(value(&d, &s, "acevo.brake_bias").0, f64::from(0.57f32));
+    // the brake bias comes from the graphics region (f32 at 1880) with
+    // that region's own capture time: its first sample follows with the
+    // next graphics observation after the session started
+    let bias_ch = ds_ix(&d, "acevo.brake_bias");
+    assert!(!s.iter().any(|x| x.channel == bias_ch));
+    g.advance_to(120 * MS);
+    let mut ev2 = Vec::new();
+    feed(&mut d, &g, 120 * MS, &mut ev2);
+    let s2 = samples(&ev2);
+    let bias = s2.iter().find(|x| x.channel == bias_ch).unwrap();
+    let gb = g.graphics();
+    assert_eq!(
+        bias.value,
+        f64::from(f32::from_le_bytes(gb[1880..1884].try_into().unwrap()))
+    );
+    assert_eq!(
+        (bias.value, bias.t_ns),
+        (f64::from(0.57f32), 20 * MS as i64)
+    );
     // units and canonical mapping; the steering input has no canonical id
     let ds = d.descriptors();
     let by = |id: &str| ds.iter().find(|c| c.id == id).unwrap();
@@ -145,13 +169,29 @@ fn decodes_core_channels_at_the_literal_offsets() {
     );
     assert!(by("acevo.steer_input").canonical.is_none());
     assert!(by("acevo.steer_input").unit.is_none());
-    // provisional ledger: nothing is verified
-    assert!(
-        ds.iter()
-            .all(|c| c.canonical.as_ref().is_none_or(|m| !m.verified))
+    // "verified" follows the ledger's confidence class per field
+    let verified = |id: &str| by(id).canonical.as_ref().unwrap().verified;
+    assert!(verified("acevo.speed") && verified("acevo.gear") && verified("acevo.tc_active"));
+    // corroborated only: decoded, but the mapping stays unverified
+    assert!(!verified("acevo.brake_bias") && !verified("acevo.g_lon"));
+    // a candidate field produces no channel at all (missing, never zero)
+    assert!(!ds.iter().any(|c| c.id == "acevo.g_vert"));
+    // intervention flags, fuel and tyre air temperature at their literal offsets
+    assert_eq!(value(&d, &s, "acevo.tc_active").0, f(204));
+    assert_eq!(value(&d, &s, "acevo.abs_active").0, f(252));
+    assert_eq!(
+        by("acevo.tc_active")
+            .canonical
+            .as_ref()
+            .unwrap()
+            .canonical_id,
+        "assist.tc_active"
     );
-    // one sample per channel, same capture time, time origin = first observation
-    assert_eq!(s.len(), ds.len());
+    assert_eq!(value(&d, &s, "acevo.fuel").0, f(12));
+    assert_eq!(value(&d, &s, "acevo.tyre_air_temp_rr").0, f(152 + 12));
+    assert_eq!(value(&d, &s, "acevo.slip_ratio_fr").0, f(640 + 4));
+    // one sample per physics channel, same capture time, time origin = first observation
+    assert_eq!(s.len(), ds.len() - 1);
     assert!(s.iter().all(|x| x.t_ns == 0 && x.epoch == 1));
 }
 
@@ -293,7 +333,7 @@ fn truncated_zero_filled_and_invalid_observations() {
     p[28..32].copy_from_slice(&f32::NAN.to_le_bytes()); // speed
     p[20..24].copy_from_slice(&(-5i32).to_le_bytes()); // rpm below range
     p[4..8].copy_from_slice(&0.0f32.to_le_bytes()); // throttle 0 is valid
-    p[564..568].copy_from_slice(&0.0f32.to_le_bytes()); // bias 0 is a transient
+    p[88..92].copy_from_slice(&0.0f32.to_le_bytes()); // a tyre pressure of 0 is a transient
     d.observe(
         RegionId::Physics,
         90 * MS,
@@ -312,8 +352,29 @@ fn truncated_zero_filled_and_invalid_observations() {
         value(&d, &s, "acevo.throttle"),
         (0.0, SampleValidity::Valid)
     );
-    assert_eq!(value(&d, &s, "acevo.brake_bias").1, SampleValidity::Invalid);
+    assert_eq!(
+        value(&d, &s, "acevo.tyre_pressure_fl").1,
+        SampleValidity::Invalid
+    );
     assert_eq!(d.stats.invalid_samples, 3);
+    // a brake bias outside its range in the graphics region is invalid too
+    let mut gfx = g.graphics().to_vec();
+    gfx[0] ^= 1; // a new observation
+    gfx[1880..1884].copy_from_slice(&0.0f32.to_le_bytes());
+    ev.clear();
+    d.observe(
+        RegionId::Graphics,
+        95 * MS,
+        Obs::Bytes {
+            bytes: &gfx,
+            consistent: true,
+        },
+        &mut ev,
+    );
+    assert_eq!(
+        value(&d, &samples(&ev), "acevo.brake_bias").1,
+        SampleValidity::Invalid
+    );
 }
 
 #[test]
@@ -401,7 +462,8 @@ fn counter_duplicates_skips_wrap_and_reset() {
         }
     ));
     assert!(samples(&ev).iter().all(|s| s.epoch == 2));
-    // bytes changed with the same counter: decoded and counted
+    // bytes changed while the counter did not advance (seen around respawns
+    // on the real captures): counted, never decoded
     ev.clear();
     let mut same = g.physics().to_vec();
     same[28..32].copy_from_slice(&77.0f32.to_le_bytes());
@@ -415,7 +477,7 @@ fn counter_duplicates_skips_wrap_and_reset() {
         &mut ev,
     );
     assert_eq!(d.stats.same_counter_changed, 1);
-    assert_eq!(value(&d, &samples(&ev), "acevo.speed").0, 77.0);
+    assert!(samples(&ev).is_empty());
 }
 
 #[test]
@@ -435,7 +497,10 @@ fn stale_disconnect_reconnect_and_identity_change() {
         feed(&mut d, &g, t, &mut ev);
     }
     assert_eq!(d.state().0, LiveState::Stale);
-    assert!(samples(&ev).is_empty(), "stale data is never re-emitted");
+    // stale physics data is never re-emitted; the graphics region still
+    // updates, so only its channel (the brake bias) delivers samples
+    let bias_ch = ds_ix(&d, "acevo.brake_bias");
+    assert!(samples(&ev).iter().all(|x| x.channel == bias_ch));
     assert_eq!(
         ev.iter()
             .filter(|e| matches!(
@@ -1012,7 +1077,7 @@ fn version2_recording_roundtrip_dedup_and_report() {
     assert!(s.meta.identity.driver.is_none());
     assert!(s.meta.source.synthetic);
     assert_eq!(s.meta.source.mapping_version, ACEVO_1_0.id);
-    assert!(s.meta.notes.iter().any(|n| n.contains("PROVISIONAL")));
+    assert!(!s.meta.notes.iter().any(|n| n.contains("PROVISIONAL")));
     let speed = s
         .channels
         .iter()
@@ -1637,9 +1702,8 @@ fn live_source_equals_raw_replay_of_its_own_recording() {
         let t0: i64 = s.meta.source_metadata["acevo.capture_t0_ns"]
             .parse()
             .unwrap();
-        let n = s.channels[0].len();
-        for i in 0..n {
-            for (c, ch) in s.channels.iter().enumerate() {
+        for (c, ch) in s.channels.iter().enumerate() {
+            for i in 0..ch.len() {
                 let (v, val) = ch.value(i).unwrap();
                 replay.push((
                     c as u32,
@@ -1650,6 +1714,11 @@ fn live_source_equals_raw_replay_of_its_own_recording() {
             }
         }
     }
+    // same order on both sides: by capture time, then channel (physics and
+    // graphics channels have their own observation times)
+    let mut live_samples = live_samples;
+    live_samples.sort_by_key(|x| (x.1, x.0));
+    replay.sort_by_key(|x| (x.1, x.0));
     assert_eq!(live_samples.len(), replay.len());
     assert!(
         live_samples == replay,

@@ -598,7 +598,7 @@ async fn native_adapter_streams_records_and_follows_restarts() {
             ),
             (Some("acevo.speed"), Some("km/h"), Some("vehicle.speed"))
         );
-        assert_eq!(c["mapping_verified"], false);
+        assert_eq!(c["mapping_verified"], true);
         assert_eq!(schema["channels"][gear as usize]["kind"], "discrete");
         // no personal data anywhere a client or an operator can see
         let diag = r.hub.diagnostics();

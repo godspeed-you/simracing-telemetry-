@@ -53,10 +53,11 @@ test.describe('live native source (synthetic game)', () => {
       return { speed: c?.id, canon: c?.canonical_id, verified: c?.mapping_verified, gear: g?.id, steer: a.tel.byId.has('motec.STEERANGLE'), mode: a.tel.srcState?.mode, epoch: a.tel.epoch };
     });
     // resolved by canonical role; the channel keeps its own identity
-    expect(info).toMatchObject({ speed: 'acevo.speed', canon: 'vehicle.speed', verified: false, gear: 'acevo.gear', steer: false, mode: 'live' });
+    expect(info).toMatchObject({ speed: 'acevo.speed', canon: 'vehicle.speed', verified: true, gear: 'acevo.gear', steer: false, mode: 'live' });
     const gear = page.getByRole('group', { name: 'Gear' }).first();
     await expect(gear.locator('.num').first()).toHaveText(/^[1-6]$/);
-    await expect(gear).toContainText('unverified');
+    // the gear mapping is cross-checked in the ledger: no caveat
+    await expect(gear).not.toContainText('unverified');
     // the live map says why it is not available; nothing synthetic is drawn
     const map = page.getByTestId('map-status');
     if (await map.count()) await expect(map.first()).toContainText(/not validated/i);

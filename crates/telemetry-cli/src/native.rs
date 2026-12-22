@@ -466,6 +466,10 @@ pub fn ledger_markdown(p: &AbiProfile) -> String {
     );
     let _ = writeln!(o, "- Game builds validated: {}", p.tested_builds.join(", "));
     let _ = writeln!(o, "- Representation: {}", p.packing);
+    let _ = writeln!(o, "\n## Evidence base\n");
+    for e in p.evidence {
+        let _ = writeln!(o, "- {e}");
+    }
     let _ = writeln!(o, "\n## Regions\n");
     let _ = writeln!(
         o,

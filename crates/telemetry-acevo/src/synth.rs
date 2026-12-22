@@ -283,6 +283,17 @@ impl SynthGame {
             put_f32(p, 640 + 4 * k, 0.01 * kf);
             put_f32(p, 656 + 4 * k, 0.002 * kf);
         }
+        // intervention pulses: TC in the first 0.3 s of every 5 s, ABS at 2.0..2.2 s
+        put_f32(p, 204, if t % 5.0 < 0.3 { 1.0 } else { 0.0 });
+        put_f32(
+            p,
+            252,
+            if (2.0..2.2).contains(&(t % 5.0)) {
+                1.0
+            } else {
+                0.0
+            },
+        );
         put_f32(p, 208, self.angle as f32);
         put_f32(p, 564, tr.brake_bias);
     }
@@ -298,6 +309,7 @@ impl SynthGame {
         put_i32(g, 4, if self.paused { 3 } else { 2 });
         g[8..40].fill(0xA5); // identifiers: personal by the ledger
         put_i32(g, 188, self.lap_ms);
+        put_f32(g, 1880, tr.brake_bias); // electronics block: front brake bias
         put_text(g, 3020, 33, PRIVATE_MARKER_NAME);
         put_text(g, 3053, 33, PRIVATE_MARKER_SURNAME);
         put_text(g, 3086, 33, &self.cfg.car);

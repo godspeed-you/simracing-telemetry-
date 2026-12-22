@@ -30,6 +30,12 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("motec.SUS_TRAVEL_RF", "wheel.fr.travel"),
     ("motec.SUS_TRAVEL_LR", "wheel.rl.travel"),
     ("motec.SUS_TRAVEL_RR", "wheel.rr.travel"),
+    ("motec.TC", "assist.tc_active"),
+    ("motec.ABS", "assist.abs_active"),
+    ("motec.WHEEL_SR_LF", "wheel.fl.slip_ratio"),
+    ("motec.WHEEL_SR_RF", "wheel.fr.slip_ratio"),
+    ("motec.WHEEL_SR_LR", "wheel.rl.slip_ratio"),
+    ("motec.WHEEL_SR_RR", "wheel.rr.slip_ratio"),
 ];
 
 /// The canonical id a requested id stands for: itself if it is one of the
