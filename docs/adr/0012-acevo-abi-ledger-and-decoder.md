@@ -101,6 +101,31 @@ supported.
    logs, the API and the dashboard never contain raw region bytes. Raw
    recordings contain them and stay local (they are private data).
 
+## Amendment 1 (2026-12-22, after the analysis of the first real captures)
+
+The owner's captures of game build 0.10.2 changed three points; the
+evidence is in `docs/evidence/SPEC-005A.md` §2–§3.
+
+* **§5, new data is defined by the update counter.** An observation whose
+  bytes changed while the counter did not advance is not a producer
+  update: it is counted and not decoded. In the captures this happened
+  only around respawns (values ramping through zero), never while
+  driving. This replaces "bytes changed with the same counter are
+  decoded".
+* **§3, channels may come from the graphics region.** Each sample still
+  carries the capture time of the observation of its own region. The
+  brake bias is taken from the electronics block of the graphics region,
+  because the physics copy ramps through zero at respawns.
+* **TC and ABS.** The intervention indicators are the physics fields at
+  204 and 252 (cross-checked against the MoTeC intervention channels) and
+  are decoded as `assist.tc_active` / `assist.abs_active`. The fields at
+  672 and 676 are `contradicted`. Settings (levels) remain candidates and
+  are not decoded: indicator and setting stay separate.
+
+Ledger `acevo-shm-1.0/ledger-1` and decoder `acevo-decoder-2` implement
+this amendment; `ledger-0-provisional` and `acevo-decoder-1` existed only
+in the first candidate build and in no recording that is kept.
+
 ## Consequences
 
 Native channel ids are `acevo.<name>`; a decoded recording is a

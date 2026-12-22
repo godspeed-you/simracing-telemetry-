@@ -62,12 +62,18 @@ time of the observation it came from (a monotonic clock, irregular
 cadence); there is no game clock. A value outside the ledger's valid
 range, NaN or Inf is an `invalid` sample; an observation that is too
 short, zero-filled or inconsistent produces no samples; a duplicate
-observation produces none either. Unknown or unsupported fields produce
-no channel: missing, never zero. Canonical gear is the stored index minus
-one (reverse −1, neutral 0, forward 1+), pending the controlled test. The
-steering field is a normalized, car-specific input without a canonical
-mapping. `assist.abs_active` / `assist.tc_active`, positions, lap times
-and track distance are not provided by the native source in this version.
+observation, or one whose update counter did not advance, produces none
+either. Unknown or unsupported fields produce no channel: missing, never
+zero. Canonical gear is the stored index minus one (reverse −1, neutral
+0, forward 1+; cross-checked against the MoTeC export). The steering
+field is a normalized, car-specific input without a canonical mapping.
+`assist.tc_active` / `assist.abs_active` are the game's intervention
+indicators (cross-checked); the TC/ABS levels are settings and are not
+decoded. `setup.brake_bias` is the front fraction from the electronics
+block (one setting observed; unverified). Accelerations are in g without
+gravity; the lateral sign equals the MoTeC export's, the road-side
+meaning of the sign is not established. Positions, heading, lap times and
+track distance are not provided by the native source in this version.
 
 ## Vehicle positions and track geometry (SPEC-003B CR-018, ADR-0010)
 

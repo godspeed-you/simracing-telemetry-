@@ -54,7 +54,8 @@ Erwartet, der Reihe nach:
 | Spiel im Hauptmenü | `waiting` (oder `live`, bitte notieren) | keine Fahrwerte |
 | Im Cockpit, Motor an | `live` | Speed, Drehzahl, Gang, Gas, Bremse bewegen sich wie im Spiel-HUD |
 | Stehen, Gas antippen | | Gasbalken folgt; Speed 0 bleibt eine gültige 0 (kein „stale") |
-| R, N, 1. Gang einlegen | | Gang zeigt `R`, `N`, `1` (mit Hinweis „unverified") |
+| R, N, 1. Gang einlegen | | Gang zeigt `R`, `N`, `1` |
+| Vollgas im 1./2. Gang, harte Bremsung | | bitte notieren, ob TC/ABS im HUD regeln (die Eingriffe werden aufgezeichnet; ein Widget dafür gibt es noch nicht) |
 | Pause (Esc) | `stale` nach ca. 0,5 s | Werte bleiben stehen und sind als nicht aktuell markiert |
 | Weiterfahren | `live` | Werte laufen wieder |
 | Spiel beenden | `disconnected` nach ca. 2 s | Hinweis „The simulator is gone", letzte Werte „game disconnected". Läuft ein weiteres Telemetrie-Tool (z. B. SimHub, CrewChief), bleibt die Anzeige stattdessen auf `stale` – das ist kein Fehler, bitte notieren, welche Tools liefen |

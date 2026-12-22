@@ -1,8 +1,11 @@
 # Native AC EVO source: architecture, lifecycle, operation (SPEC-005A)
 
-Status: v0.0.4 candidate. Implemented and tested with a synthetic game on
-Linux and (CI) Windows; **not validated against the real game** until the
-owner's rig evidence is recorded in `docs/evidence/SPEC-005A.md`.
+Status: v0.0.4 candidate. The decoder and its ledger are validated on the
+owner's real captures of game build 0.10.2 (`docs/ACEVO-ABI.md`); the
+acquisition, recording and live path are tested with a synthetic game on
+Linux and (CI) Windows. **The candidate itself has not run against the
+real game yet**: the rig evidence is tracked in
+`docs/evidence/SPEC-005A.md`.
 Decisions: ADR-0012, ADR-0013, ADR-0014. ABI: `docs/ACEVO-ABI.md`.
 
 ## 1. What it is
@@ -42,7 +45,7 @@ Shown in the top bar and in `state.source.state`:
 |---|---|---|
 | `waiting` | no region seen yet, or the game runs without a loaded session | banner; values `—` "waiting for game" |
 | `live` | new physics data arrives | values current |
-| `stale` | regions readable, no new physics data for 0.5 s (pause, menu, frozen game) | values age and are marked stale by the existing rule |
+| `stale` | regions readable, no new physics update for 0.5 s (pause, menu, frozen game, respawn transition) | values age and are marked stale by the existing rule |
 | `paused`, `game_replay` | reserved: reported only once the session-status field is validated | — |
 | `disconnected` | the regions disappeared after having been readable | banner; last values held and labelled "game disconnected" |
 | `unsupported` | interface version or game build not accepted (ADR-0012 §4) | red banner with the reason; no data |
@@ -66,6 +69,10 @@ comparison are `unavailable` for the live source in this version.
   `disconnected`, and continues when a new game instance writes into the
   same mappings. Both states mean the same for the dashboard: nothing
   shown is current.
+* Only an advanced update counter makes a physics observation new. At a
+  respawn the game stops the counter, zero-fills the region and ramps
+  some values; none of that is decoded, and the source shows `stale` for
+  those one to four seconds.
 * A session starts when the static, graphics and physics regions carry
   session data. The car model text of the graphics region is waited for
   up to 2 s; if it never becomes readable the session starts with an
@@ -94,12 +101,18 @@ per hour; real data compresses differently and must be measured.
 ## 5. Channels and the existing dashboard
 
 Native channels are `acevo.<name>` with their own units and quality
-flags. Layouts and stored profiles keep naming the MoTeC export ids
+flags: speed, engine speed, gear, throttle, brake, lateral and
+longitudinal acceleration, fuel, TC and ABS intervening, four tyre
+pressures, tyre air temperatures, suspension travels and slip ratios
+(all from the physics region, at the polling rate), the front brake bias
+(from the graphics region, at about 60 Hz) and the normalized steering
+input. Layouts and stored profiles keep naming the MoTeC export ids
 (`motec.SPEED`, ...); the server resolves a requested id to the channel
 with the corresponding canonical id (`aliases-1`, ADR-0014 §8). A widget
 whose channel has no native counterpart (steering angle, tyre surface
-temperatures, fuel, ...) shows "not in session". Gear is shown as R/N/1..
-with an "unverified" note while the mapping is unverified.
+temperatures, yaw rate, ...) shows "not in session". Gear is shown as
+R/N/1..; channels whose mapping the ledger does not call verified keep an
+"unverified" note.
 
 ## 6. Security and privacy
 

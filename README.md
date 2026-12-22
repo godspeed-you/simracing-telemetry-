@@ -23,9 +23,12 @@ released, not validated on the real game):** native Assetto Corsa EVO
 acquisition on Windows. `simtel.exe serve --source acevo` shows live core
 telemetry in the existing dashboard and can record raw data;
 `simtel raw-inspect`, `raw-decode` and `import FILE.straw` verify, decode
-and replay recordings on any platform. The ABI ledger is provisional and
-every native channel is marked unverified. See `docs/NATIVE-SOURCE.md`,
-`docs/ACEVO-ABI.md` and the gate status in `docs/evidence/SPEC-005A.md`.
+and replay recordings on any platform. The decoder's ABI ledger is
+validated on the owner's real captures of game build 0.10.2 (25 of 28
+channels cross-checked against the MoTeC export of the same run); the
+candidate has not run against the game itself yet. See
+`docs/NATIVE-SOURCE.md`, `docs/ACEVO-ABI.md` and the gate status in
+`docs/evidence/SPEC-005A.md`.
 
 ## Build and try (synthetic data)
 
@@ -87,7 +90,7 @@ recordings outside the repository; never commit them.
 | `telemetry-storage` | SQLite catalog + checksummed zstd chunk files |
 | `telemetry-replay` | deterministic replay engine (virtual/real clock) |
 | `telemetry-inventory` | safe archive/directory inventory and extraction |
-| `telemetry-acevo` | AC EVO adapter: ABI ledger, decoder, read-only acquisition, raw recorder and replay (candidate; ledger provisional) |
+| `telemetry-acevo` | AC EVO adapter: ABI ledger, decoder, read-only acquisition, raw recorder and replay (candidate; ledger validated for game build 0.10.2) |
 | `telemetry-analysis` | pure reference-comparison algorithms (SPEC-003B) |
 | `telemetry-reference` | reference service over the store, used by CLI and server (SPEC-003B) |
 | `telemetry-track` | track geometry and vehicle-position model, providers, position wire format (SPEC-003B) |
