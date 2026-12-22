@@ -121,3 +121,83 @@ pub fn scan<R: Read>(
     }
     Ok(stats.into_iter().map(|(_, s, _)| s).collect())
 }
+
+/// Write every numeric, non-personal ledger field element of the unique
+/// observations of a recording as CSV, one file per region
+/// (`<region>.csv`; first columns `mono_ns`, `seq`, `consistency`). For ABI
+/// research on private captures: the output is private data and belongs
+/// outside the repository. Returns the rows written per region.
+pub fn dump<R: Read>(
+    rd: &mut RawReader<R>,
+    profile: &AbiProfile,
+    max_elements: usize,
+    out_dir: &std::path::Path,
+) -> io::Result<Vec<(String, u64)>> {
+    use std::io::Write as _;
+    let regions: Vec<Option<RegionId>> = rd
+        .header()
+        .regions
+        .iter()
+        .map(|r| RegionId::from_id(&r.id))
+        .collect();
+    // (offset, repr) columns per region
+    let mut cols: Vec<Vec<(usize, Repr)>> = vec![Vec::new(); 3];
+    let mut out: Vec<Option<std::io::BufWriter<std::fs::File>>> = Vec::new();
+    for r in RegionId::ALL {
+        let mut head = String::from("mono_ns,seq,consistency");
+        for f in profile.fields.iter().filter(|f| f.region == r) {
+            if f.personal || matches!(f.repr, Repr::Char | Repr::U64Pair) {
+                continue;
+            }
+            for i in 0..f.count.min(max_elements) {
+                cols[r as usize].push((f.offset + i * f.repr.width(), f.repr));
+                if f.count > 1 {
+                    head.push_str(&format!(",{}[{i}]", f.key));
+                } else {
+                    head.push_str(&format!(",{}", f.key));
+                }
+            }
+        }
+        let file = std::fs::File::create_new(out_dir.join(format!("{}.csv", r.as_str())))?;
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
+        writeln!(w, "{head}")?;
+        out.push(Some(w));
+    }
+    let mut rows = [0u64; 3];
+    let mut prev: Vec<Vec<u8>> = vec![Vec::new(); regions.len()];
+    let mut line = String::new();
+    while let Ok(Some(f)) = rd.next_frame()? {
+        if f.kind != FrameKind::Snapshot {
+            continue;
+        }
+        let ri = usize::from(f.region);
+        let Some(Some(region)) = regions.get(ri).copied() else {
+            continue;
+        };
+        if prev[ri] == f.payload {
+            continue;
+        }
+        let k = region as usize;
+        line.clear();
+        line.push_str(&format!("{},{},{}", f.mono_ns, f.seq, f.consistency as u8));
+        for (off, repr) in &cols[k] {
+            match num(&f.payload, *off, *repr) {
+                // shortest representation that round-trips
+                Some(v) => line.push_str(&format!(",{v:?}")),
+                None => line.push(','),
+            }
+        }
+        if let Some(w) = out[k].as_mut() {
+            writeln!(w, "{line}")?;
+        }
+        rows[k] += 1;
+        prev[ri] = f.payload;
+    }
+    for w in out.iter_mut().flatten() {
+        w.flush()?;
+    }
+    Ok(RegionId::ALL
+        .iter()
+        .map(|r| (r.as_str().to_string(), rows[*r as usize]))
+        .collect())
+}

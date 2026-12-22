@@ -119,7 +119,7 @@ ABI status and what is decoded: `docs/ACEVO-ABI.md`.
 simtel acevo-abi [--json | --markdown]          # the ledger and the decoded channels of this binary
 simtel raw-record --out FILE.straw [--hz 100] [--seconds 10] [--max-mib 1024] [--mode dedup|unchecked] [--config cfg.json]
 simtel raw-inspect FILE.straw [--json]          # verify structure and checksums; rates; exit 1 on an issue
-simtel raw-decode FILE.straw [--json] [--fields] [--accept-untested-build]
+simtel raw-decode FILE.straw [--json] [--fields] [--dump-fields NEWDIR] [--accept-untested-build]
 simtel import FILE.straw [--store DIR] [--accept-untested-build] [--json]
 simtel serve --source acevo [--acevo-hz 200] [--record DIR] [--record-max-mib 4096] [--accept-untested-build]
 ```
@@ -144,8 +144,10 @@ simtel serve --source acevo [--acevo-hz 200] [--record DIR] [--record-max-mib 40
   the compatibility result, the sessions found, per-channel ranges and a
   `decode trace` hash per session (identical for identical input and
   decoder). `--fields` adds statistics of every non-personal ledger field
-  including unvalidated candidates; that output is for ABI research and is
-  private.
+  including unvalidated candidates; `--dump-fields NEWDIR` writes those
+  fields for every unique observation as one CSV file per region. Both are
+  for ABI research on private captures: the output is private and belongs
+  outside the repository.
 * **`import FILE.straw`** stores the decoded sessions as `native_raw`
   sessions (one per connected stretch with the same car, track and build).
   They replay through the unchanged replay path: `simtel replay`,

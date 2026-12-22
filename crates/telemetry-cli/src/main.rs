@@ -272,6 +272,11 @@ enum Cmd {
         /// including unvalidated candidates (private output)
         #[arg(long)]
         fields: bool,
+        /// ABI research: write the ledger fields of every unique
+        /// observation as CSV files into this new directory (private
+        /// output; keep it outside the repository)
+        #[arg(long, value_name = "DIR")]
+        dump_fields: Option<PathBuf>,
     },
     /// Print the AC EVO ABI ledger and the decoded channel matrix
     AcevoAbi {
@@ -1938,7 +1943,13 @@ fn run() -> CliResult<bool> {
             json,
             accept_untested_build,
             fields,
-        } => return native::raw_decode(&file, json, accept_untested_build, fields),
+            dump_fields,
+        } => {
+            if let Some(dir) = dump_fields {
+                native::dump_fields(&file, &dir)?;
+            }
+            return native::raw_decode(&file, json, accept_untested_build, fields);
+        }
         Cmd::AcevoAbi { json, markdown } => native::abi(json, markdown)?,
         Cmd::Migrate {
             store,

@@ -318,6 +318,24 @@ pub fn raw_decode(
     Ok(rep.issue.is_none())
 }
 
+/// `simtel raw-decode --dump-fields DIR`: CSV export for ABI research.
+pub fn dump_fields(file: &Path, dir: &Path) -> CliResult<()> {
+    std::fs::create_dir(dir)
+        .map_err(|e| format!("{}: {e} (the directory must not exist)", dir.display()))?;
+    let (mut rd, _) = open_reader(file)?;
+    // up to 12 elements per array field: four wheels x three axes, and the
+    // first four entries of the vehicle coordinate table
+    let rows =
+        telemetry_acevo::fields::dump(&mut rd, &ACEVO_1_0, 12, dir).map_err(|e| e.to_string())?;
+    for (region, n) in rows {
+        eprintln!(
+            "simtel raw-decode: wrote {n} unique {region} observation(s) to {}",
+            dir.join(format!("{region}.csv")).display()
+        );
+    }
+    Ok(())
+}
+
 /// Whether `file` is a raw recording (by its magic, not its name).
 pub fn is_raw_recording(file: &Path) -> bool {
     use std::io::Read as _;
