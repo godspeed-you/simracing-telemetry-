@@ -17,6 +17,7 @@ macro_rules! outln {
 }
 
 mod metrics;
+mod native;
 mod refcmd;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -249,25 +250,36 @@ enum Cmd {
         #[command(subcommand)]
         op: refcmd::CacheOp,
     },
-    /// Record raw shared-memory regions (Windows; ABI unverified)
-    RawRecord {
-        /// Recorder config JSON (regions, counter offsets); see docs/ACEVO-ABI.md
-        #[arg(long)]
-        config: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
-        #[arg(long, default_value_t = 100)]
-        hz: u32,
-        #[arg(long, default_value_t = 10)]
-        seconds: u64,
-        #[arg(long, default_value_t = 1024)]
-        max_mib: u64,
-    },
-    /// Verify and summarize a raw recording
+    /// Record raw AC EVO shared-memory regions (Windows; read-only)
+    RawRecord(native::RawRecordArgs),
+    /// Verify and summarize a raw recording (exit 1 on an integrity issue)
     RawInspect {
         file: PathBuf,
         #[arg(long)]
         json: bool,
+    },
+    /// Verify a raw recording and decode it with the native decoder
+    /// (raw replay without a store; see `import` to store it)
+    RawDecode {
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+        /// Decode a known interface version of an untested game build
+        /// (every channel unverified)
+        #[arg(long)]
+        accept_untested_build: bool,
+        /// Diagnostic statistics of every non-personal ledger field,
+        /// including unvalidated candidates (private output)
+        #[arg(long)]
+        fields: bool,
+    },
+    /// Print the AC EVO ABI ledger and the decoded channel matrix
+    AcevoAbi {
+        #[arg(long)]
+        json: bool,
+        /// The published ledger document (docs/abi/)
+        #[arg(long, conflicts_with = "json")]
+        markdown: bool,
     },
 }
 
@@ -286,8 +298,12 @@ enum Profile {
 
 #[derive(Args, Debug)]
 struct ImportArgs {
-    /// LD file
+    /// MoTeC LD file, or a native raw recording (.straw)
     file: PathBuf,
+    /// Raw recordings: decode a known interface version of an untested
+    /// game build (every channel unverified)
+    #[arg(long)]
+    accept_untested_build: bool,
     /// Explicit LDX sidecar (default: same name with .ldx, if present)
     #[arg(long, conflicts_with = "no_ldx")]
     ldx: Option<PathBuf>,
@@ -431,6 +447,33 @@ struct ServeArgs {
     /// synthetic sessions with synthetic geometry (0 = off, max 60)
     #[arg(long, default_value_t = 0)]
     synthetic_field: usize,
+    /// What the server shows: stored replays, or live native Assetto
+    /// Corsa EVO telemetry (Windows; read-only shared memory)
+    #[arg(long, value_enum, default_value_t = SourceArg::Replay)]
+    source: SourceArg,
+    /// Live source: polling rate of the shared memory (1..=1000 Hz)
+    #[arg(long, default_value_t = 200)]
+    acevo_hz: u32,
+    /// Live source: also record the raw data into a new file in DIR
+    #[arg(long, value_name = "DIR")]
+    record: Option<PathBuf>,
+    /// Live source: stop recording at this file size (the live view goes on)
+    #[arg(long, default_value_t = 4096)]
+    record_max_mib: u64,
+    /// Live source: decode a known interface version of an untested game
+    /// build (every channel unverified)
+    #[arg(long)]
+    accept_untested_build: bool,
+    /// Development: a SYNTHETIC game instead of AC EVO
+    /// (`start=S,pause=A-B,exit=S,restart=S,build=X`)
+    #[arg(long, hide = true)]
+    acevo_synthetic: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum SourceArg {
+    Replay,
+    Acevo,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
@@ -624,6 +667,17 @@ fn import_file(
 }
 
 fn cmd_import(a: ImportArgs) -> CliResult<()> {
+    if native::is_raw_recording(&a.file) {
+        // A native raw recording is decoded by its own versioned decoder
+        // into native_raw sessions; it is never treated as a MoTeC file.
+        if a.ldx.is_some() || a.mapping.is_some() || a.layout.is_some() || a.layout_from_folder {
+            return Err(
+                "--ldx, --mapping, --layout and --layout-from-folder apply to MoTeC files, not to raw recordings"
+                    .into(),
+            );
+        }
+        return native::import_raw(&a.file, &a.store, a.accept_untested_build, a.json);
+    }
     let opts = ImportOptions {
         mapping: load_mapping(&a.mapping)?,
         identity: IdentityOverrides {
@@ -1387,89 +1441,6 @@ fn cmd_inventory(
     Ok(())
 }
 
-fn cmd_raw_record(config: &Path, out: &Path, hz: u32, seconds: u64, max_mib: u64) -> CliResult<()> {
-    let b = read_limited(config, 1 << 20)?;
-    let cfg: telemetry_acevo::region::RecorderConfig =
-        serde_json::from_slice(&b).map_err(|e| format!("config: {e}"))?;
-    cfg.validate()?;
-    #[cfg(windows)]
-    {
-        use std::sync::atomic::AtomicBool;
-        use telemetry_acevo::recorder::{RealTicker, RecordLimits, Region, record};
-        use telemetry_acevo::windows::NamedMapping;
-        let maps = cfg
-            .regions
-            .iter()
-            .map(|r| {
-                NamedMapping::open(&r.mapping_name)
-                    .map_err(|e| format!("region {} ({}): {e}", r.id, r.mapping_name))
-            })
-            .collect::<CliResult<Vec<_>>>()?;
-        let regions: Vec<Region<'_>> = maps.iter().map(|m| Region { source: m }).collect();
-        let f = std::fs::File::create_new(out).map_err(|e| format!("{}: {e}", out.display()))?;
-        let limits = RecordLimits {
-            rate_hz: hz,
-            max_ticks: Some(seconds.saturating_mul(u64::from(hz))),
-            max_bytes: max_mib << 20,
-            ..RecordLimits::default()
-        };
-        let (_, sum) = record(
-            std::io::BufWriter::new(f),
-            &cfg,
-            &regions,
-            &limits,
-            &mut RealTicker::new(),
-            &AtomicBool::new(false),
-        )
-        .map_err(|e| e.to_string())?;
-        outln!("{}", serde_json::to_string_pretty(&sum).unwrap_or_default());
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (out, hz, seconds, max_mib);
-        Err(
-            "raw-record needs Windows named shared memory; not available on this platform. \
-             Native AC EVO capture is unvalidated (SPEC-005)."
-                .into(),
-        )
-    }
-}
-
-fn cmd_raw_inspect(file: &Path, json_out: bool) -> CliResult<bool> {
-    let f = std::fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let rec = telemetry_acevo::raw::read_all(f, 16 << 30).map_err(|e| e.to_string())?;
-    let mut kinds = std::collections::BTreeMap::new();
-    for fr in &rec.frames {
-        *kinds.entry(format!("{:?}", fr.kind)).or_insert(0u64) += 1;
-    }
-    let span = match (rec.frames.first(), rec.frames.last()) {
-        (Some(a), Some(b)) => (b.mono_ns - a.mono_ns) as f64 / 1e9,
-        _ => 0.0,
-    };
-    let v = json!({
-        "header": rec.header,
-        "frames": rec.frames.len(),
-        "frame_kinds": kinds,
-        "span_s": span,
-        "issue": rec.issue.as_ref().map(|i| format!("{i:?}")),
-    });
-    if json_out {
-        outln!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
-    } else {
-        outln!("frames       {}", rec.frames.len());
-        for (k, n) in &kinds {
-            outln!("  {k:<12} {n}");
-        }
-        outln!("span_s       {span:.3}");
-        match &rec.issue {
-            Some(i) => outln!("issue        {i:?}"),
-            None => outln!("issue        none"),
-        }
-    }
-    Ok(rec.issue.is_none())
-}
-
 fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
     // ADR-0011: first action of `serve`, before the runtime starts threads
     let alloc = telemetry_server::memory::tune_process();
@@ -1483,6 +1454,36 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
     }
     use telemetry_server::{ServeConfig, Server, TlsFiles};
     let store = a.store.store.clone().unwrap_or_else(default_store);
+    let live_args = (a.source == SourceArg::Acevo).then(|| native::LiveArgs {
+        hz: a.acevo_hz,
+        record: a.record.clone(),
+        record_max_mib: a.record_max_mib,
+        accept_untested_build: a.accept_untested_build,
+        synthetic: a.acevo_synthetic.clone(),
+    });
+    match &live_args {
+        Some(_) => {
+            if a.session.is_some() || a.autoplay {
+                return Err("--session and --autoplay select a stored replay; they cannot be combined with --source acevo".into());
+            }
+            if !(1..=1000).contains(&a.acevo_hz) {
+                return Err("--acevo-hz must be 1..=1000".into());
+            }
+            // The live server needs no recording in the store, but the
+            // store directory holds the pairing admin file and later
+            // imports: create it if it does not exist yet.
+            telemetry_storage::Store::open(&store, StoreOptions::default())
+                .map_err(|e| format!("cannot create the store: {e}"))?;
+        }
+        None => {
+            if a.record.is_some() || a.accept_untested_build || a.acevo_synthetic.is_some() {
+                return Err(
+                    "--record, --accept-untested-build and --acevo-synthetic need --source acevo"
+                        .into(),
+                );
+            }
+        }
+    }
     let mut cfg = ServeConfig::new(store.clone());
     cfg.bind = a.bind;
     cfg.lan = a.lan;
@@ -1516,6 +1517,14 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
     let json_out = a.json;
     let report = rt.block_on(async move {
         let server = Server::bind(cfg.clone()).await.map_err(|e| e.to_string())?;
+        // Acquisition starts only after the port is bound; the synthetic
+        // game (development) lives as long as the server.
+        let mut live = None;
+        if let Some(la) = &live_args {
+            let l = native::start_live(la)?;
+            server.attach_live(l.source).map_err(|e| e.to_string())?;
+            live = Some((l.sim, l.recording, l.synthetic));
+        }
         let addr = server.local_addr();
         let codes = server.pairing_codes().clone();
         let pin_mode = codes.mode == telemetry_server::auth::PairingMode::Pin;
@@ -1540,10 +1549,28 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
                     "viewer_code": codes.viewer,
                     "operator_code": codes.operator,
                     "warnings": server.warnings(),
+                    "source": if live.is_some() { "acevo" } else { "replay" },
+                    "source_synthetic": live.as_ref().is_some_and(|l| l.2),
+                    "recording": live.as_ref().and_then(|l| l.1.as_ref()).map(|p| p.display().to_string()),
                 })
             );
         } else {
-            outln!("SIMTEL v{} — REPLAY ONLY (no live simulator source)", env!("CARGO_PKG_VERSION"));
+            match &live {
+                None => outln!("SIMTEL v{} — REPLAY ONLY (no live simulator source)", env!("CARGO_PKG_VERSION")),
+                Some((_, rec, synthetic)) => {
+                    outln!(
+                        "SIMTEL v{} — LIVE SOURCE: Assetto Corsa EVO, native shared memory (read-only){}",
+                        env!("CARGO_PKG_VERSION"),
+                        if *synthetic { " — SYNTHETIC GAME (development)" } else { "" }
+                    );
+                    outln!("Source:       polling at {} Hz; the game may be started before or after this server", a.acevo_hz);
+                    outln!(
+                        "Recording:    {}",
+                        rec.as_ref().map_or("off (use --record DIR)".to_string(), |p| p.display().to_string())
+                    );
+                    outln!("Status:       unvalidated candidate; channels are marked unverified where the ABI ledger says so");
+                }
+            }
             outln!();
             for u in server.urls() {
                 outln!("Server:       {u}");
@@ -1599,6 +1626,8 @@ fn cmd_serve(a: ServeArgs) -> CliResult<bool> {
                 });
         }
         let report = server.run(shutdown_signal()).await;
+        // the synthetic game stops after the server
+        drop(live);
         Ok::<_, String>(report)
     })?;
     if report.replay_stopped && report.clients_left == 0 {
@@ -1902,14 +1931,15 @@ fn run() -> CliResult<bool> {
             }
         }
         Cmd::Track(t) => return cmd_track(t),
-        Cmd::RawRecord {
-            config,
-            out,
-            hz,
-            seconds,
-            max_mib,
-        } => cmd_raw_record(&config, &out, hz, seconds, max_mib)?,
-        Cmd::RawInspect { file, json } => return cmd_raw_inspect(&file, json),
+        Cmd::RawRecord(a) => return native::raw_record(&a),
+        Cmd::RawInspect { file, json } => return native::raw_inspect(&file, json),
+        Cmd::RawDecode {
+            file,
+            json,
+            accept_untested_build,
+            fields,
+        } => return native::raw_decode(&file, json, accept_untested_build, fields),
+        Cmd::AcevoAbi { json, markdown } => native::abi(json, markdown)?,
         Cmd::Migrate {
             store,
             backup,

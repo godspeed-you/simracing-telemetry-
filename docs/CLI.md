@@ -109,6 +109,64 @@ intervals`. `compare --out` writes `report.json` (format
 contain session IDs and hashes, never paths or source file names. Owner
 actions are recorded with actor `cli` in the audit log.
 
+## Native AC EVO (SPEC-005A; candidate, unvalidated)
+
+All of this is read-only towards the game: three named shared-memory
+mappings are opened with read access, nothing else. Recordings are private.
+ABI status and what is decoded: `docs/ACEVO-ABI.md`.
+
+```sh
+simtel acevo-abi [--json | --markdown]          # the ledger and the decoded channels of this binary
+simtel raw-record --out FILE.straw [--hz 100] [--seconds 10] [--max-mib 1024] [--mode dedup|unchecked] [--config cfg.json]
+simtel raw-inspect FILE.straw [--json]          # verify structure and checksums; rates; exit 1 on an issue
+simtel raw-decode FILE.straw [--json] [--fields] [--accept-untested-build]
+simtel import FILE.straw [--store DIR] [--accept-untested-build] [--json]
+simtel serve --source acevo [--acevo-hz 200] [--record DIR] [--record-max-mib 4096] [--accept-untested-build]
+```
+
+* **`raw-record`** (Windows) records raw observations in format version 2
+  (`docs/formats/STRAW.md`). Without `--config` it uses the three regions of
+  the ledger. It may be started before the game: missing regions are
+  recorded as `Unavailable` and opened when they appear; a game restart is
+  followed. `--mode dedup` (default) stores an observation that is
+  byte-identical to the previous one as a marker (lossless);
+  `--mode unchecked` stores every observation in full. Ctrl-C ends the
+  file with an `End` frame. The JSON summary reports ticks, overruns,
+  tick-interval percentiles, queue high-water mark and
+  `lost_observations`. Exit 1 if no region was ever readable or
+  observations were lost. `--config` takes the v0.0.3 configuration file.
+* **`raw-inspect`** streams the file (no size limit in memory) and reports,
+  per region: sizes, snapshot/unchanged/unavailable counts, the polled
+  rate, the rate of new data, interval percentiles and the producer's
+  counter rate. It reads versions 1 and 2. Exit 1 on a truncated or
+  corrupt file (complete frames before the problem are still counted).
+* **`raw-decode`** additionally decodes with the native decoder and prints
+  the compatibility result, the sessions found, per-channel ranges and a
+  `decode trace` hash per session (identical for identical input and
+  decoder). `--fields` adds statistics of every non-personal ledger field
+  including unvalidated candidates; that output is for ABI research and is
+  private.
+* **`import FILE.straw`** stores the decoded sessions as `native_raw`
+  sessions (one per connected stretch with the same car, track and build).
+  They replay through the unchanged replay path: `simtel replay`,
+  `simtel serve --session ...`. The MoTeC options (`--ldx`, `--mapping`,
+  `--layout`, `--layout-from-folder`) are refused for raw recordings.
+  Interval and reference analysis is not run for native sessions.
+* **`serve --source acevo`** serves live native telemetry instead of
+  stored replays (`docs/NATIVE-SOURCE.md`). It cannot be combined with
+  `--session`/`--autoplay`. `--record DIR` writes one new file
+  `acevo-<UTC date>-<time>.straw` per run; recording stops visibly at
+  `--record-max-mib` or when less than 2 GiB are free, while the live view
+  continues. The store directory is created if it does not exist.
+* **Untested game builds:** if the static region reports a known interface
+  version but a game build outside the ledger's tested list, nothing is
+  decoded (`unsupported` / `untested_build`) unless
+  `--accept-untested-build` is given; then every channel is unverified.
+  Raw recording works regardless.
+* On Linux and other systems `raw-record` and `serve --source acevo` fail
+  with an explanation; `raw-inspect`, `raw-decode` and `import` work
+  everywhere.
+
 ## Help output (generated from the binary)
 
 ```text
