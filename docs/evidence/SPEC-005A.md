@@ -23,7 +23,7 @@ here yet.
 | A-N03 core channels validated by HUD/controlled tests and MoTeC cross-check | **BLOCKED** | Nothing validated on real data by this project. The ledger is provisional and every channel is unverified (§3). |
 | A-N04 live core telemetry in the existing dashboard on the gaming PC | **BLOCKED** | Needs the owner to run the Windows candidate (runbook step 1). The dashboard works on the synthetic game in Chromium and WebKit (§6); that is not rig evidence. |
 | A-N05 preliminary Windows resource and capture measurements | **BLOCKED** | Needs the owner (runbook steps 5, 7, 8). Linux numbers on the synthetic game are in §7 and do not count for this gate. |
-| A-N06 full regression, privacy, licensing, candidate engineering checks | **PARTIAL** | Local gates pass (§8, §9). CI on the candidate commit and the Windows artifact are recorded in §10 when available. No tag, merge or release. |
+| A-N06 full regression, privacy, licensing, candidate engineering checks | **PARTIAL** | Local gates and CI pass on Linux and Windows, the candidate artifact is built, smoke-tested and audited (§8 to §10). It stays PARTIAL because the candidate's native support is not yet "restricted to tested build and features" by evidence: the ledger is provisional. No tag, merge or release. |
 
 No owner-dependent gate is marked PASS.
 
@@ -215,10 +215,10 @@ minutes; it is not counted.
 * Real captures, derived data and real screenshots: none in the
   repository; the capture archive never reached the development machine
   during this work. `.gitignore` already excludes `*.straw`.
-* Audit of the staged tree and of every commit on the branch with
-  `/usr/bin/grep -a` for the private pattern list of the v0.0.3 release
+* Audit of the tracked tree and of every commit on the branch with
+  `/usr/bin/grep -a` and the private pattern list of the earlier releases
   (names, private paths, recording names, session and reference ids):
-  recorded in §10 with the candidate commit.
+  clean, see §10.
 * The decoder never reads the fields the ledger marks personal; tests
   put marker strings into those fields of the synthetic regions and
   assert their absence in decoder output, session metadata, reports,
@@ -238,8 +238,63 @@ minutes; it is not counted.
 
 ## 10. CI and candidate artifact
 
-Recorded after the push of the candidate commit: see the table appended
-below this section in the commit that follows the CI run.
+**CI run 51073530032** (2026-12-22 13:47–13:59 UTC) on `2c30799`, the
+first complete candidate: all 8 jobs passed on the first attempt.
+
+| Job | Result |
+|---|---|
+| linux (fmt, clippy, test, rustdoc, release smoke) | pass; 286 passed, 0 failed, 3 ignored |
+| windows (clippy, test) | pass; 285 passed, 0 failed, 3 ignored (one Unix-only test is not built). Includes the real-time synthetic game through real named mappings read with `OpenFileMappingW(FILE_MAP_READ)` |
+| cargo-deny, web, research | pass |
+| e2e (Chromium + WebKit smoke) | pass; 90 passed, 1 skipped (private real-data spec) |
+| package Linux / Windows | pass: clean release build with the dashboard embedded, `smoke-release.sh` on the exact binary (replay trace `510476702e36…8834`, serve, native path on the synthetic game), memory stress PASS on both, Linux binary needs glibc 2.35 |
+
+Windows packaging smoke on the exact binary (synthetic game, real named
+mappings, CI virtual machine; this is the application path, not the
+game): `raw-record` at 200 Hz for 5 s: 1000 ticks, 0 overruns, tick
+interval p50 / p99 / max 5.17 / 5.62 / 5.71 ms; live server: p50 / p99 /
+max 5.16 / 5.36 / 5.68 ms. The Linux runner showed 5.00 / 5.03 / 5.39 ms.
+The Windows intervals cluster in steps of about 0.52 ms around the 5 ms
+period, which points to the granularity of the sleep timer on that
+machine (an inference from three percentiles, not measured further); the
+requested rate is therefore not to be read as the achieved rate, and the
+rig measurements of the runbook decide.
+
+Artifacts of that run, downloaded and checked on think3 (archive contents:
+binary, LICENSE, README, RELEASE-NOTES, THIRD-PARTY-LICENSES, runbook):
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `simtel-v0.0.4-x86_64-pc-windows-msvc.zip` | 5,130,790 | `d9dd1729760e77d7b79da053aca4e563edd0158ae55b54f9e8c34382807e03a5` |
+| `simtel.exe` inside it | 13,165,056 | `7f5e3e2cd6375e84ae97cb73544e0b27c593244901745b0c77e63f18c67b166e` |
+| `simtel-v0.0.4-x86_64-unknown-linux-gnu.tar.gz` | 6,051,255 | `afbddf0c4a8ae0716eff317ad28ed04e32feffd5e075a8b637d7ccde6b23ce12` |
+| `simtel` inside it | 14,826,616 | `74177886920af965c801be6a73fe52f9778290a63265f2882545839fbb9d227a` |
+
+Checks on the downloaded archives: hashes equal the `.sha256` files of
+the packaging jobs; 0 MPL or lightningcss markers in both binaries; the
+private pattern list matches nothing in the binaries (build paths of the
+CI runners only) and, in the text files, only the two names that are
+public since SPEC-001 (the generic archive name in the README example
+and the private input directory name in the runbook placeholder); the
+downloaded Linux binary passes `smoke-release.sh` including the native
+path. The Windows binary imports `VCRUNTIME140.dll` (see
+`docs/OPERATIONS.md`).
+
+Privacy audit of the branch (`f23594a..2c30799`, full patch history with
+binary content, raw bytes of every tracked file, file names; `/usr/bin/grep
+-a` with the 278-entry private pattern list): the only matches are commit
+author lines (owner identity, as on every commit since SPEC-001), the two
+public names above, and the owner's capture guide, which names example
+output files (`01-probe.straw` and the like) as instructions. No capture
+output, capture hash, private path, player name or real screenshot is
+tracked; no file larger than 512 KiB was added; the only tracked data
+files are the existing synthetic fixtures.
+
+The candidate handed to the owner is the artifact of the CI run on the
+branch head that contains this section (one small research option and
+this documentation were committed after `2c30799`); its run and hashes
+are given with the handoff and recorded here with the next change. It is
+a test binary, not a release: no tag, no GitHub release.
 
 ## 11. Known defects and limitations
 
