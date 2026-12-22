@@ -135,6 +135,30 @@ impl RegionSource for NamedMapping {
     }
 }
 
+/// Free bytes available to the caller on the volume that contains `dir`
+/// (the recorder's free-space floor). `None` if the query fails.
+pub fn free_space(dir: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let w: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut avail: u64 = 0;
+    // SAFETY: `w` is a NUL-terminated UTF-16 path that outlives the call;
+    // `avail` is a valid, writable u64; the two unused outputs may be null.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            w.as_ptr(),
+            &mut avail,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(avail)
+}
+
 /// Opens existing named mappings read-only; never creates one.
 #[derive(Debug, Default)]
 pub struct NamedMappingProvider;

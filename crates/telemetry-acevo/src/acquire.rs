@@ -320,6 +320,9 @@ pub fn run(
         last_tick = Some(now);
         for (i, rc) in cfg.regions.iter().enumerate() {
             let s = &mut st[i];
+            // Capture times never decrease, also within a tick: every
+            // observation of this region is stamped at or after this.
+            let stamp = ticker.now_ns();
             let unavailable = |s: &mut RegionState,
                                sinks: &mut [&mut dyn ObsSink],
                                sum: &mut AcquireSummary,
@@ -336,7 +339,7 @@ pub fn run(
                         sinks,
                         Observation {
                             region: Some(i),
-                            mono_ns: now,
+                            mono_ns: stamp,
                             kind: ObsKind::Unavailable { reason: why },
                         },
                     );
@@ -383,7 +386,7 @@ pub fn run(
                                 sinks,
                                 Observation {
                                     region: Some(i),
-                                    mono_ns: now,
+                                    mono_ns: stamp,
                                     kind: ObsKind::Opened { observed, captured },
                                 },
                             );

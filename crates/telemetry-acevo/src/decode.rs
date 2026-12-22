@@ -979,7 +979,11 @@ fn descriptor(index: u32, c: &ChanRt, abi: &str) -> ChannelDescriptor {
         index,
         id: c.def.id.to_string(),
         display_name: c.def.name.to_string(),
-        source_name: c.def.field.to_string(),
+        source_name: if c.field.count > 1 {
+            format!("{}[{}]", c.def.field, c.def.index)
+        } else {
+            c.def.field.to_string()
+        },
         source_short_name: String::new(),
         source_unit: source_unit.to_string(),
         unit,

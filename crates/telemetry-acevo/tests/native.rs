@@ -938,6 +938,9 @@ fn version2_recording_roundtrip_dedup_and_report() {
         c > 330.0 && c < 336.0,
         "producer rate from the counter over active time: {c}"
     );
+    // a producer slower than the polling rate is measured correctly too
+    let g = ra.regions[1].counter_hz.unwrap();
+    assert!(g > 59.0 && g < 61.0, "graphics producer rate: {g}");
     assert_eq!(phys.interval.p50_us, 10_000);
     let st = ra.decode_stats.as_ref().unwrap();
     assert!(
@@ -1142,7 +1145,8 @@ fn stalled_disk_never_blocks_acquisition_and_the_loss_is_in_the_file() {
     );
     let lost = shared.lost.load(Ordering::Relaxed);
     assert!(lost > 1000, "{lost}");
-    assert!(shared.queue_high_water.load(Ordering::Relaxed) <= 16);
+    // the queue (16) plus the one frame the writer holds while it is stuck
+    assert!(shared.queue_high_water.load(Ordering::Relaxed) <= 17);
     // the disk recovers: the next observation stores the gap first
     open.store(true, Ordering::SeqCst);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -1196,6 +1200,61 @@ fn stalled_disk_never_blocks_acquisition_and_the_loss_is_in_the_file() {
         (rep.recorder_gaps, rep.lost_observations),
         (sum.recorder_gaps, lost)
     );
+}
+
+#[test]
+fn closing_a_recorder_on_a_dead_disk_is_bounded() {
+    // The disk never comes back: closing must not hang (it would block the
+    // shutdown of the server), and the status must say what happened.
+    let w = world(vec![(0, Action::Start(SynthConfig::default()))]);
+    let cfg = config(100, 100);
+    let open = Arc::new(AtomicBool::new(true));
+    let header = header_for(
+        &cfg.regions,
+        100,
+        CaptureMode::Unchecked,
+        "synthetic-test",
+        None,
+    );
+    let gate = Gate {
+        open: open.clone(),
+        inner: SharedBuf::default(),
+        fail: Arc::new(AtomicBool::new(false)),
+    };
+    let mut rec = Recorder::start(
+        gate,
+        &header,
+        RecordOptions {
+            mode: CaptureMode::Unchecked,
+            queue_frames: 8,
+            ..RecordOptions::default()
+        },
+    )
+    .unwrap();
+    open.store(false, Ordering::SeqCst);
+    let t0 = std::time::Instant::now();
+    // `run` ends by calling finish on the recorder, i.e. it closes it
+    run(
+        &cfg,
+        &mut WorldProvider(w.clone()),
+        &mut WorldTicker {
+            w: w.clone(),
+            now: 0,
+            period: 10 * MS,
+        },
+        &AtomicBool::new(false),
+        &mut [&mut rec],
+        &AcquireShared::default(),
+    )
+    .unwrap();
+    let took = t0.elapsed();
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    assert!(took >= telemetry_acevo::capture::CLOSE_TIMEOUT);
+    let s = rec.summary();
+    assert!(s.status.contains("did not finish in time"), "{}", s.status);
+    assert!(s.lost_observations > 200);
+    // let the abandoned writer thread end
+    open.store(true, Ordering::SeqCst);
 }
 
 #[test]

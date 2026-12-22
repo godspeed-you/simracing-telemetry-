@@ -23,6 +23,7 @@ pub mod acquire;
 pub mod capture;
 pub mod decode;
 pub mod devsim;
+pub mod fields;
 pub mod import;
 pub mod live;
 pub mod raw;

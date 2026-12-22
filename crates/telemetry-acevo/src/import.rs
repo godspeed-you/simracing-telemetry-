@@ -44,6 +44,10 @@ impl Default for ImportLimits {
     }
 }
 
+/// Longest gap between two counter advances that still counts as the
+/// producer running.
+const ACTIVE_GAP_NS: u64 = 250_000_000;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Percentiles {
     pub count: usize,
@@ -92,9 +96,10 @@ pub struct RegionReport {
     /// First and last value of the frame counter, when recorded.
     pub counter_first: Option<i64>,
     pub counter_last: Option<i64>,
-    /// Counter advance per second, over the intervals in which the counter
-    /// advanced (paused and frozen periods excluded): an estimate of the
-    /// producer's update rate, not of what was captured.
+    /// Counter advance per second while the producer was updating (gaps
+    /// between advances longer than 250 ms, i.e. paused or frozen periods,
+    /// are excluded): an estimate of the producer's update rate, not of
+    /// what was captured.
     pub counter_hz: Option<f64>,
 }
 
@@ -178,8 +183,11 @@ struct RegionAcc {
     unique_pairs: u64,
     last_counter: Option<i64>,
     counter_advance: i64,
-    /// Time of the intervals in which the counter advanced.
+    /// Time between successive counter advances that were at most
+    /// [`ACTIVE_GAP_NS`] apart (paused and frozen periods excluded).
     active_ns: u64,
+    /// Capture time of the last counter advance.
+    last_advance_ns: Option<u64>,
     intervals: Vec<u32>,
 }
 
@@ -220,6 +228,7 @@ pub fn decode_recording<R: Read>(
             last_counter: None,
             counter_advance: 0,
             active_ns: 0,
+            last_advance_ns: None,
             intervals: Vec::new(),
         })
         .collect();
@@ -318,6 +327,7 @@ pub fn decode_recording<R: Read>(
                 a.have_prev = false;
                 a.last_ns = None;
                 a.last_counter = None;
+                a.last_advance_ns = None;
                 if decode && let Some(r) = a.region {
                     dec.observe(r, f.mono_ns, Obs::Unavailable, &mut events);
                 }
@@ -367,8 +377,14 @@ pub fn decode_recording<R: Read>(
                         // 32-bit wrapping advance; a reset counts as zero
                         let d = (c as i32).wrapping_sub(p as i32);
                         if d > 0 {
-                            a.counter_advance += i64::from(d);
-                            a.active_ns += dt;
+                            match a.last_advance_ns {
+                                Some(la) if f.mono_ns.saturating_sub(la) <= ACTIVE_GAP_NS => {
+                                    a.counter_advance += i64::from(d);
+                                    a.active_ns += f.mono_ns - la;
+                                }
+                                _ => {}
+                            }
+                            a.last_advance_ns = Some(f.mono_ns);
                         }
                     }
                     if a.intervals.len() < limits.max_intervals {

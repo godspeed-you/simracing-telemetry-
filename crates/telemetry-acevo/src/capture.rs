@@ -34,6 +34,9 @@ impl CaptureMode {
     }
 }
 
+/// Longest [`Recorder::close`] waits for the writer.
+pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Free bytes of the target file system, if known.
 pub type FreeSpace = Box<dyn Fn() -> Option<u64> + Send>;
 
@@ -284,20 +287,44 @@ impl Recorder {
         });
     }
 
-    /// Stop the writer and wait for it (bounded by the queue drain).
+    /// Stop the writer and wait for it, at most [`CLOSE_TIMEOUT`].
     pub fn close(mut self) -> RecordSummary {
         self.shutdown("stopped", 0);
         self.summary()
     }
 
+    /// End the recording. Bounded: a writer that is stuck in a stalled
+    /// disk call is given [`CLOSE_TIMEOUT`] and then left behind (its
+    /// thread ends when the call returns); the status says so.
     fn shutdown(&mut self, reason: &str, mono_ns: u64) {
+        let deadline = std::time::Instant::now() + CLOSE_TIMEOUT;
         if let Some(tx) = self.tx.take() {
-            // Blocking send: the writer drains the queue; if it is gone
-            // the send fails immediately.
-            let _ = tx.send(Msg::End(reason.to_string(), mono_ns));
+            let mut msg = Msg::End(reason.to_string(), mono_ns);
+            loop {
+                match tx.try_send(msg) {
+                    Ok(()) | Err(TrySendError::Disconnected(_)) => break,
+                    Err(TrySendError::Full(m)) => {
+                        if std::time::Instant::now() >= deadline {
+                            break;
+                        }
+                        msg = m;
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+            // Dropping the sender ends a writer that drains the queue later.
         }
         if let Some(j) = self.join.take() {
-            let _ = j.join();
+            while !self.shared.is_stopped() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if self.shared.is_stopped() {
+                let _ = j.join();
+            } else {
+                self.shared.stop(
+                    "the writer did not finish in time (stalled disk); the file has no End frame",
+                );
+            }
         }
     }
 
